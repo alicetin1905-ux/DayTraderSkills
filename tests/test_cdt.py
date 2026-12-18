@@ -382,12 +382,21 @@ class Dashboard(unittest.TestCase):
                                "--replays", "2000"])
             self.assertEqual(rc, 0, buf.getvalue())
             self.assertEqual(sorted(os.listdir(out)),
-                             ["BTC.html", "ETH.html", "HYPE.html", "SOL.html", "data.json", "index.html"])
+                             ["BTC.html", "ETH.html", "HYPE.html", "LIGHTWEIGHT-CHARTS-LICENSE.txt", "SOL.html",
+                              "data.json", "index.html", "lightweight-charts.js"])
             with open(os.path.join(out, "BTC.html"), encoding="utf-8") as fh:
                 page = fh.read()
             self.assertIn("ORB long: stop geraakt 03:10", page)
             self.assertIn("44,802.0 – 45,340.0", page)
-            self.assertIn("<svg", page)
+            self.assertIn('id="tvchart"', page)
+            self.assertIn('<script src="lightweight-charts.js"></script>', page)
+            data = page.split("var D=", 1)[1].split(", LC=", 1)[0]
+            chart = json.loads(data.replace("<\\/", "</"))
+            self.assertEqual([l["title"] for l in chart["lines"]], ["OR hoog", "OR laag", "entry", "stop", "target"])
+            self.assertIn("stop", [m["text"] for m in chart["markers"]])
+            first = chart["bars"][0][0]
+            self.assertEqual(first % 3600, 0)              # shifted to UTC+1, still on the 5-minute grid
+            self.assertNotIn("</script><script>", data)
             with open(os.path.join(out, "data.json")) as fh:
                 d = json.load(fh)
             btc = d["coins"][0]

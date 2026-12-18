@@ -44,7 +44,7 @@ Je kunt het ook gewoon vragen: *"scan crypto"*, *"wat doet HYPE vandaag"*,
 ## Dashboard
 
 Een overzichtspagina en een pagina per coin. Elke coinpagina heeft:
-- een grafiek met 5-minuten-candles, met de opening range, entry, stop en target erin;
+- een interactieve grafiek ([TradingView Lightweight Charts](https://www.tradingview.com/lightweight-charts/)) met 5-minuten-candles en volume, de opening range, entry, stop en target. Scrollen is zoomen, slepen is schuiven, met knoppen voor sessie, 6u, 24u, 3d en alles;
 - de marktcijfers: funding, open interest, RSI, ATR en de 7-daagse range;
 - de setup van deze sessie en het plan;
 - de time machine;

@@ -2,7 +2,7 @@
 name: crypto-dashboard
 description: >-
   Dashboard for BTC, ETH, SOL and HYPE: an overview page and one page per
-  coin with a 5-minute candle chart, the scanner, this session's setup and
+  coin with an interactive TradingView Lightweight Charts candle chart (zoom, pan), the scanner, this session's setup and
   plan, the Time Machine, the same rule on past days, and the news. Runs
   locally (rebuilt every 5 minutes) and on GitHub Pages (every 15 minutes).
   Use when the user says "dashboard", "open the dashboard", "show all coins",

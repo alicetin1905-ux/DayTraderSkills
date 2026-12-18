@@ -16,12 +16,13 @@ import datetime
 import html
 import json
 import os
+import shutil
 
 from . import data, exitplan, news, scanner, setups, timemachine
 from .core import (DAY, TraderError, from_ts, iso, parse_time, session_of, ts)
 
 STEP = 300
-CHART_BEFORE = datetime.timedelta(hours=6)
+STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 
 # ------------------------------------------------------------------ data
@@ -163,48 +164,76 @@ def tz_label(dt):
 
 
 CSS = """
-:root{--bg:#0f1115;--card:#171a21;--line:#262b36;--ink:#e6e8ee;--mute:#8b93a7;--up:#22c55e;--down:#ef4444;
---blue:#60a5fa;--amber:#f59e0b;--grey:#6b7280}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);
-font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
-header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:14px 20px;border-bottom:1px solid var(--line);
-position:sticky;top:0;background:var(--bg);z-index:2}
-header .brand{font-weight:700;margin-right:8px}header nav a{padding:5px 10px;border-radius:6px;color:var(--ink)}
-header nav a.on{background:var(--card);border:1px solid var(--line)}header .meta{margin-left:auto;color:var(--mute);font-size:12px}
-main{max-width:1200px;margin:0 auto;padding:18px 20px 40px}
+:root{--bg:#0d0b09;--bg2:#14110d;--card:#1a1612;--card2:#211b15;--line:#2f2720;--ink:#f3ede6;--mute:#a1937f;
+--accent:#ff8a1f;--accent2:#ffb347;--up:#26c281;--down:#f0524f;--grey:#6b6155}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(1200px 500px at 10% -10%,#2a1a0a 0,transparent 60%),var(--bg);
+color:var(--ink);font:14px/1.45 Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;min-height:100vh}
+a{color:var(--accent2);text-decoration:none}a:hover{color:var(--accent)}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:12px 20px;border-bottom:1px solid var(--line);
+position:sticky;top:0;background:rgba(13,11,9,.92);backdrop-filter:blur(8px);z-index:5}
+header .brand{font-weight:800;margin-right:8px;letter-spacing:.2px;display:flex;align-items:center;gap:8px}
+header .brand i{width:12px;height:12px;border-radius:3px;background:linear-gradient(135deg,var(--accent2),var(--accent));
+box-shadow:0 0 12px rgba(255,138,31,.6)}
+header nav{display:flex;gap:4px;flex-wrap:wrap}header nav a{padding:6px 12px;border-radius:8px;color:var(--ink);font-weight:500}
+header nav a:hover{background:var(--card)}header nav a.on{background:var(--accent);color:#1a0f02}
+header .meta{margin-left:auto;color:var(--mute);font-size:12px}
+main{max-width:1240px;margin:0 auto;padding:18px 20px 40px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
-.card h2,.card h3{margin:0 0 8px;font-size:15px}.big{font-size:24px;font-weight:700}
+.card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.card h2,.card h3{margin:0 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.8px;color:var(--accent2)}
+.card h2 a{color:var(--accent2)}.big{font-size:26px;font-weight:800;font-variant-numeric:tabular-nums}
 .mute{color:var(--mute)}.up{color:var(--up)}.down{color:var(--down)}.small{font-size:12px}
-.pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;border:1px solid var(--line);margin:2px 4px 2px 0}
-.pill.ok{border-color:#14532d;background:#052e16;color:#86efac}.pill.bad{border-color:#7f1d1d;background:#450a0a;color:#fca5a5}
-.pill.wait{border-color:#713f12;background:#422006;color:#fcd34d}
-table{width:100%;border-collapse:collapse}th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:right}
+.pill{display:inline-block;padding:3px 9px;border-radius:999px;font-size:12px;border:1px solid var(--line);margin:4px 4px 2px 0}
+.pill.ok{border-color:#1d5c41;background:#0c2a1e;color:#7ee2b3}.pill.bad{border-color:#6e2422;background:#2c0f0e;color:#ffa29f}
+.pill.wait{border-color:#7a4410;background:#2e1a07;color:var(--accent2)}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:right}
 .scroll td,.scroll th{white-space:nowrap}td:first-child{color:var(--mute)}.scroll td:first-child{color:var(--ink)}
 th:first-child,td:first-child{text-align:left}th{color:var(--mute);font-weight:500;font-size:12px}
-.scroll{overflow-x:auto}.bar{display:flex;height:22px;border-radius:6px;overflow:hidden;margin:8px 0}
-.bar div{display:flex;align-items:center;justify-content:center;font-size:11px;color:#04130a;font-weight:600}
+tr:hover td{background:rgba(255,138,31,.04)}
+.scroll{overflow-x:auto}.bar{display:flex;height:22px;border-radius:6px;overflow:hidden;margin:8px 0;background:var(--grey)}
+.bar div{display:flex;align-items:center;justify-content:center;font-size:11px;color:#06140d;font-weight:700}
 svg{width:100%;height:auto;display:block}.section{margin-top:16px}
-ul.news{list-style:none;padding:0;margin:0}ul.news li{padding:7px 0;border-bottom:1px solid var(--line)}
-.verdict{font-size:16px;font-weight:700;margin:6px 0}
-footer{color:var(--mute);font-size:12px;max-width:1200px;margin:0 auto;padding:0 20px 30px}
+ul.news{list-style:none;padding:0;margin:0}ul.news li{padding:8px 0;border-bottom:1px solid var(--line)}
+.verdict{font-size:17px;font-weight:800;margin:6px 0}
+.chartbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px}
+.chartbar h3{margin:0 auto 0 0}.chartbar button{background:var(--bg2);color:var(--ink);border:1px solid var(--line);
+border-radius:7px;padding:4px 10px;font:inherit;font-size:12px;cursor:pointer}
+.chartbar button:hover{border-color:var(--accent);color:var(--accent2)}.chartbar button.on{background:var(--accent);color:#1a0f02;border-color:var(--accent)}
+.tvwrap{position:relative}.tvchart{height:460px;width:100%}
+.legend{position:absolute;left:8px;top:6px;z-index:3;font-size:12px;color:var(--mute);pointer-events:none;font-variant-numeric:tabular-nums}
+.legend b{color:var(--ink);font-weight:600}.keys{display:flex;flex-wrap:wrap;gap:12px;margin-top:8px;font-size:12px;color:var(--mute)}
+.keys span:before{content:"";display:inline-block;width:14px;height:0;border-top:2px dashed var(--c);margin-right:6px;vertical-align:middle}
+@media (max-width:600px){.tvchart{height:340px}header .meta{margin-left:0;width:100%}}
+footer{color:var(--mute);font-size:12px;max-width:1240px;margin:0 auto;padding:0 20px 30px}
 """
+
+
+# Reload when a newer build is out (data.json changes), at most every `refresh` ms.
+# Works over http(s) only (the local server, GitHub Pages), not on a file:// page.
+POLL = """<script>(function(){var built=%s,every=%d;
+if(!/^https?:$/.test(location.protocol))return;
+setInterval(function(){fetch("data.json?_="+Date.now(),{cache:"no-store"}).then(function(r){return r.json()})
+.then(function(d){if(d.updated&&d.updated!==built){if(window.saveChartView)window.saveChartView();location.reload()}})
+.catch(function(){})},every)})();</script>"""
 
 
 def page(title, nav_on, coins, body, now, refresh, session_txt):
     links = ['<a href="index.html" class="%s">Overzicht</a>' % ("on" if nav_on == "index" else "")]
     links += ['<a href="%s.html" class="%s">%s</a>' % (c, "on" if nav_on == c else "", c) for c in coins]
-    meta_refresh = '<meta http-equiv="refresh" content="%d">' % refresh if refresh else ""
+    poll = POLL % (json.dumps(iso(now)), int(refresh) * 1000) if refresh else ""
+    lib = '<script src="lightweight-charts.js"></script>' if nav_on != "index" else ""
     return """<!DOCTYPE html><html lang="nl"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">%s<title>%s</title><style>%s</style></head><body>
-<header><span class="brand">Crypto Day Trader</span><nav>%s</nav>
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0d0b09">
+<title>%s</title><style>%s</style>%s</head><body>
+<header><span class="brand"><i></i>Crypto Day Trader</span><nav>%s</nav>
 <span class="meta">Bijgewerkt %s · sessie vanaf %s · tijden in NL-tijd (%s)</span></header>
 <main>%s</main>
 <footer>Data: Hyperliquid (gratis publieke API), nieuws: RSS. Alleen gesloten 5-minuten-candles tellen.
 De Time Machine is een simulatie op basis van de eigen recente candles van de coin, geen voorspelling.
-Geen financieel advies: de meeste daytraders verliezen geld.</footer></body></html>""" % (
-        meta_refresh, esc(title), CSS, "".join(links), esc(lt_day(now)), esc(lt(session_of(now, session_txt)[0])), esc(tz_label(now)), body)
+Geen financieel advies: de meeste daytraders verliezen geld. Grafieken:
+<a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts</a>.</footer>%s</body></html>""" % (
+        esc(title), CSS, lib, "".join(links), esc(lt_day(now)), esc(lt(session_of(now, session_txt)[0])), esc(tz_label(now)), body, poll)
 
 
 def status_pill(rep):
@@ -267,62 +296,103 @@ def sparkline(bars, w=240, h=48):
     return '<svg viewBox="0 0 %d %d" preserveAspectRatio="none" style="height:%dpx"><polyline fill="none" stroke="%s" stroke-width="1.6" points="%s"/></svg>' % (w, h, h, col, pts)
 
 
-def candles(bars, lines, marks, open_t, w=1000, h=360):
-    """Inline SVG candlestick chart with horizontal levels and vertical markers."""
-    if not bars:
-        return '<p class="mute">Geen candles.</p>'
-    padl, padr, padt, padb = 8, 118, 10, 24
-    vals = [b["h"] for b in bars] + [b["l"] for b in bars] + [v for _, v, _ in lines if v is not None]
-    lo, hi = min(vals), max(vals)
-    span = (hi - lo) or 1
-    lo -= span * 0.03
-    hi += span * 0.03
-    n = len(bars)
-    cw = (w - padl - padr) / n
+def chart_data(r, days=4):
+    """Bars, levels and markers for the interactive chart. Times are shifted to Dutch
+    local time, because the chart library shows the time it is given."""
+    def lt_ts(t):
+        return t + nl_offset(from_ts(t)) * 3600
+    bars = [b for b in r["_bars"] if b["t"] >= ts(r["now"]) - days * 86400]
+    orb, p = r["orb"], r["plan"]
+    lines = []
+    if orb.get("or_high") is not None:
+        lines += [{"title": "OR hoog", "price": orb["or_high"], "color": "#8f8373", "style": 2},
+                  {"title": "OR laag", "price": orb["or_low"], "color": "#8f8373", "style": 2}]
+    if p:
+        lines += [{"title": "entry", "price": p["entry"], "color": "#ff8a1f", "style": 0},
+                  {"title": "stop", "price": p["stop"], "color": "#f0524f", "style": 1},
+                  {"title": "target", "price": p["target"], "color": "#26c281", "style": 1}]
+    marks = []
+    if bars and ts(r["session_open"]) >= bars[0]["t"]:
+        marks.append({"time": lt_ts(ts(r["session_open"])), "position": "aboveBar", "color": "#a1937f",
+                      "shape": "square", "text": "sessie"})
+    if p and r["mode"] == "triggered":
+        pick = orb if orb["status"] == "triggered" else r["bounce"]
+        long_ = p["side"] == "long"
+        marks.append({"time": lt_ts(pick["trigger_bar"]["t"]), "position": "belowBar" if long_ else "aboveBar",
+                      "color": "#ff8a1f", "shape": "arrowUp" if long_ else "arrowDown",
+                      "text": "%s %s" % (p["setup"], p["side"])})
+        tr = r.get("trade") or {}
+        if tr.get("state") in ("stop", "target") and tr.get("at"):
+            hit = ts(tr["at"]) - STEP
+            marks.append({"time": lt_ts(hit), "position": "aboveBar" if tr["state"] == "target" else "belowBar",
+                          "color": "#26c281" if tr["state"] == "target" else "#f0524f", "shape": "circle",
+                          "text": tr["state"]})
+    marks.sort(key=lambda m: m["time"])
+    return {
+        "coin": r["coin"],
+        "bars": [[lt_ts(b["t"]), b["o"], b["h"], b["l"], b["c"], round(b["v"], 4)] for b in bars],
+        "lines": lines, "markers": marks,
+        "session": [lt_ts(ts(r["session_open"])), lt_ts(ts(r["session_end"]))],
+    }
 
-    def y(v):
-        return padt + (hi - v) / (hi - lo) * (h - padt - padb)
 
-    def x(i):
-        return padl + i * cw + cw / 2
-    out = ['<svg viewBox="0 0 %d %d" role="img">' % (w, h)]
-    every = 7200 if n <= 200 else 14400
-    for i, b in enumerate(bars):
-        if (b["t"] + nl_offset(from_ts(b["t"])) * 3600) % every == 0:
-            out.append('<line x1="%.1f" x2="%.1f" y1="%d" y2="%d" stroke="#1f2430"/>' % (x(i), x(i), padt, h - padb))
-            out.append('<text x="%.1f" y="%d" fill="#8b93a7" font-size="11" text-anchor="middle">%s</text>' % (
-                x(i), h - 7, lt(from_ts(b["t"]))))
-    for i, b in enumerate(bars):
-        if b["t"] == open_t:
-            out.append('<line x1="%.1f" x2="%.1f" y1="%d" y2="%d" stroke="#60a5fa" stroke-dasharray="3 3"/>' % (
-                x(i) - cw / 2, x(i) - cw / 2, padt, h - padb))
-        up = b["c"] >= b["o"]
-        col = "#22c55e" if up else "#ef4444"
-        top, bot = y(max(b["o"], b["c"])), y(min(b["o"], b["c"]))
-        tip = "%s  O %s  H %s  L %s  C %s" % (lt_day(from_ts(b["t"])),
-                                                fp(b["o"]), fp(b["h"]), fp(b["l"]), fp(b["c"]))
-        out.append('<g><title>%s</title><line x1="%.1f" x2="%.1f" y1="%.1f" y2="%.1f" stroke="%s"/>'
-                   '<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="%s"/></g>' % (
-                       esc(tip), x(i), x(i), y(b["h"]), y(b["l"]), col,
-                       x(i) - max(cw * 0.35, 0.4), top, max(cw * 0.7, 0.8), max(bot - top, 0.8), col))
-    placed = []
-    for label, v, color in sorted([l for l in lines if l[1] is not None], key=lambda l: -l[1]):
-        out.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" stroke="%s" stroke-dasharray="5 4"/>' % (
-            padl, w - padr, y(v), y(v), color))
-        ty = y(v) + 4
-        while any(abs(ty - p_) < 13 for p_ in placed):      # keep labels of close levels apart
-            ty += 13
-        placed.append(ty)
-        out.append('<text x="%d" y="%.1f" fill="%s" font-size="11">%s %s</text>' % (
-            w - padr + 4, ty, color, esc(label), esc(fp(v))))
-    for t, color, label in marks:
-        idx = [i for i, b in enumerate(bars) if b["t"] == t]
-        if idx:
-            i = idx[0]
-            out.append('<circle cx="%.1f" cy="%.1f" r="4" fill="none" stroke="%s" stroke-width="2"><title>%s</title></circle>' % (
-                x(i), y(bars[i]["c"]), color, esc(label)))
-    out.append("</svg>")
-    return "".join(out)
+CHART_JS = r"""<script>(function(){
+var D=%s, LC=window.LightweightCharts, el=document.getElementById("tvchart");
+if(!LC||!el||!D.bars.length){if(el)el.innerHTML='<p class="mute">Grafiek niet beschikbaar.</p>';return}
+var chart=LC.createChart(el,{autoSize:true,
+ layout:{background:{type:"solid",color:"transparent"},textColor:"#a1937f",fontSize:12},
+ grid:{vertLines:{color:"rgba(255,138,31,0.06)"},horzLines:{color:"rgba(255,138,31,0.06)"}},
+ rightPriceScale:{borderColor:"#2f2720"},timeScale:{borderColor:"#2f2720",timeVisible:true,secondsVisible:false,rightOffset:6},
+ crosshair:{mode:0,vertLine:{color:"#ff8a1f",labelBackgroundColor:"#ff8a1f"},horzLine:{color:"#ff8a1f",labelBackgroundColor:"#ff8a1f"}},
+ localization:{locale:"nl-NL"}});
+var candles=chart.addSeries(LC.CandlestickSeries,{upColor:"#26c281",downColor:"#f0524f",borderVisible:false,
+ wickUpColor:"#26c281",wickDownColor:"#f0524f"});
+var vol=chart.addSeries(LC.HistogramSeries,{priceFormat:{type:"volume"},priceScaleId:"vol",lastValueVisible:false,priceLineVisible:false});
+chart.priceScale("vol").applyOptions({scaleMargins:{top:0.82,bottom:0}});
+candles.setData(D.bars.map(function(b){return{time:b[0],open:b[1],high:b[2],low:b[3],close:b[4]}}));
+vol.setData(D.bars.map(function(b){return{time:b[0],value:b[5],color:b[4]>=b[1]?"rgba(38,194,129,0.35)":"rgba(240,82,79,0.35)"}}));
+D.lines.forEach(function(l){candles.createPriceLine({price:l.price,color:l.color,lineWidth:l.title==="entry"?2:1,
+ lineStyle:l.style,axisLabelVisible:true,title:l.title})});
+if(LC.createSeriesMarkers)LC.createSeriesMarkers(candles,D.markers);
+var last=D.bars[D.bars.length-1], first=D.bars[0][0], lg=document.getElementById("tvlegend");
+function f(x){return x>=1000?x.toLocaleString("en-US",{minimumFractionDigits:1,maximumFractionDigits:1}):
+ x.toLocaleString("en-US",{minimumFractionDigits:3,maximumFractionDigits:4})}
+function t2s(t){var d=new Date(t*1000);return ("0"+d.getUTCDate()).slice(-2)+"-"+("0"+(d.getUTCMonth()+1)).slice(-2)+" "+
+ ("0"+d.getUTCHours()).slice(-2)+":"+("0"+d.getUTCMinutes()).slice(-2)}
+function legend(b){if(!b){lg.innerHTML="";return}var ch=(b[4]/b[1]-1)*100;
+ lg.innerHTML="<b>"+D.coin+"</b> · 5m · "+t2s(b[0])+" &nbsp;O <b>"+f(b[1])+"</b> H <b>"+f(b[2])+"</b> L <b>"+f(b[3])+
+ "</b> C <b>"+f(b[4])+"</b> <span class='"+(ch>=0?"up":"down")+"'>"+(ch>=0?"+":"")+ch.toFixed(2)+"%%</span>"}
+var byT={};D.bars.forEach(function(b){byT[b[0]]=b});legend(last);
+chart.subscribeCrosshairMove(function(p){legend(p&&p.time&&byT[p.time]?byT[p.time]:last)});
+var ts=chart.timeScale(), H=3600;
+function show(from,to){ts.setVisibleRange({from:Math.max(first,from),to:Math.min(last[0],to)})}
+var views={sessie:function(){show(D.session[0]-2*H,last[0])},"6u":function(){show(last[0]-6*H,last[0])},
+ "24u":function(){show(last[0]-24*H,last[0])},"3d":function(){show(last[0]-72*H,last[0])},alles:function(){ts.fitContent()}};
+var btns=document.querySelectorAll("[data-view]");
+function pick(name){btns.forEach(function(b){b.classList.toggle("on",b.getAttribute("data-view")===name)});views[name]()}
+btns.forEach(function(b){b.addEventListener("click",function(){pick(b.getAttribute("data-view"))})});
+var key="chartview-"+D.coin, saved=null;
+try{saved=JSON.parse(sessionStorage.getItem(key)||"null");sessionStorage.removeItem(key)}catch(e){}
+if(saved&&saved.from){var w=saved.to-saved.from;if(saved.live)show(last[0]-w,last[0]);else show(saved.from,saved.to)}else pick("sessie");
+window.saveChartView=function(){var r=ts.getVisibleRange();if(!r)return;
+ try{sessionStorage.setItem(key,JSON.stringify({from:r.from,to:r.to,live:r.to>=last[0]-300}))}catch(e){}};
+})();</script>"""
+
+
+def chart_card(r):
+    data_json = json.dumps(chart_data(r), separators=(",", ":")).replace("</", "<\\/")
+    keys = []
+    if r["orb"].get("or_high") is not None:
+        keys.append('<span style="--c:#8f8373">opening range</span>')
+    if r["plan"]:
+        keys += ['<span style="--c:#ff8a1f">entry</span>', '<span style="--c:#f0524f">stop</span>',
+                 '<span style="--c:#26c281">target</span>']
+    buttons = "".join('<button type="button" data-view="%s">%s</button>' % (v, l) for v, l in (
+        ("sessie", "Sessie"), ("6u", "6u"), ("24u", "24u"), ("3d", "3d"), ("alles", "Alles")))
+    return """<div class="card section" id="chart"><div class="chartbar"><h3>%s · 5 minuten</h3>%s</div>
+<div class="tvwrap"><div class="legend" id="tvlegend"></div><div class="tvchart" id="tvchart"></div></div>
+<div class="keys">%s<span class="mute" style="--c:transparent">scroll = zoomen · slepen = schuiven · dubbelklik op de as = reset</span></div></div>
+%s""" % (esc(r["coin"]), buttons, "".join(keys), CHART_JS % data_json)
 
 
 def overview(doc, session_txt):
@@ -388,15 +458,6 @@ def coin_page(r, doc):
     if r.get("error"):
         return '<div class="card"><h2>%s</h2>%s</div>' % (esc(r["coin"]), status_pill(r))
     row, p, tm, orb = r["row"], r["plan"], r["tm"], r["orb"]
-    start = ts(r["session_open"] - CHART_BEFORE)
-    cb = [b for b in r["_bars"] if b["t"] >= start]
-    lines = [("OR hoog", orb.get("or_high"), "#9ca3af"), ("OR laag", orb.get("or_low"), "#9ca3af")]
-    marks = []
-    if p:
-        lines += [("entry", p["entry"], "#60a5fa"), ("stop", p["stop"], "#ef4444"), ("target", p["target"], "#22c55e")]
-        if r["mode"] == "triggered":
-            pick = orb if orb["status"] == "triggered" else r["bounce"]
-            marks.append((pick["trigger_bar"]["t"], "#60a5fa", "trigger"))
     ctx = doc["context"].get(r["coin"], {})
     head = """<div class="grid"><div class="card"><h2>%s</h2><div class="big">%s</div>
 <div class="small"><span class="%s">%s</span> sessie · <span class="%s">%s</span> 24u</div><div>%s</div></div>
@@ -420,8 +481,7 @@ def coin_page(r, doc):
         esc(lt(r["session_open"])), esc(fp(orb.get("or_low"))), esc(fp(orb.get("or_high"))),
         esc(fp(row.get("session_low"))), esc(fp(row.get("session_high"))), esc(lt(r["deadline"])),
         esc(fp(row.get("prev_high"))), esc(" / ".join(row["setups"].get(k, "–") for k in ("orb", "bounce", "breakout"))))
-    chart = '<div class="card section"><h3>5-minuten-candles (blauwe stippellijn = sessie-open)</h3>%s</div>' % candles(
-        cb, lines, marks, ts(r["session_open"]))
+    chart = chart_card(r)
     plan_html = ""
     if p:
         title = "Plan" if r["mode"] == "triggered" else "Als het nu uitbreekt (nog niet getriggerd)"
@@ -489,6 +549,8 @@ def write(doc, outdir, refresh=60):
             "timemachine": {k: tm.get(k) for k in ("verdict", "target_pct", "stop_pct", "neither_pct", "avg_r_after_fees")} if tm else None,
             "trade": {"state": r["trade"]["state"], "note": r["trade"].get("note")} if r.get("trade") else None})
     pages["data.json"] = json.dumps(summary, indent=2)
+    for name in ("lightweight-charts.js", "LIGHTWEIGHT-CHARTS-LICENSE.txt"):
+        shutil.copyfile(os.path.join(STATIC, name), os.path.join(outdir, name))
     for name, text in pages.items():
         path = os.path.join(outdir, name)
         with open(path + ".tmp", "w", encoding="utf-8") as fh:
