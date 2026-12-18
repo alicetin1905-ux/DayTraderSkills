@@ -33,7 +33,7 @@
   "paper": true,
   "seed": 19,
   "replays": 10000,
-  "entry_mode": "retest",
+  "entry_mode": "breakout",
   "retest_bars": 12,
   "take_profits": [
     [
