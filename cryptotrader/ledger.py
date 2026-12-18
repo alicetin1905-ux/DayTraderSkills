@@ -27,9 +27,11 @@ def pnl(t, exit_price, fee_bps):
     return float(sign * (x - e) * size - fee)
 
 
-def session_stats(doc, open_, end):
-    """Trades opened in this session, realized P&L of those closed, risk still open."""
+def session_stats(doc, open_, end, coin=None):
+    """Trades opened in this session, realized P&L of those closed, risk still open.
+    With a coin: that coin's trades only (each coin has its own balance and limits)."""
     a, b = ts(open_), ts(end)
+    doc = {"trades": [t for t in doc["trades"] if coin is None or t["coin"] == coin]}
     today = [t for t in doc["trades"] if a <= ts(parse_time(t["opened_at"])) < b]
     realized = sum(t.get("pnl", 0.0) for t in today if t["status"] == "closed")
     live = [t for t in doc["trades"] if t["status"] in OPEN]

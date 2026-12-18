@@ -3,8 +3,10 @@ name: crypto-risk
 description: >-
   Risk Manager for crypto day trades. Checks every order in
   trader/orders.json against the user's limits and blocks anything over
-  them: coin list, bracket sides, max loss (from the worse of the plan's
-  entry and the price now), reward:risk, daily loss limit, trades per day,
+  them, each coin against its own balance: coin list, balance, bracket sides,
+  max loss (risk_pct of the coin's balance, from the worse of the plan's
+  entry and the price now), reward:risk, the coin's daily loss limit and
+  trades per day,
   entry window, chasing (price already ran past the entry), leverage, size
   and margin, shorts, duplicates; funding only warns. Writes
   trader/risk.json with a fingerprint per order. Use when the user says

@@ -23,8 +23,11 @@ Crypto is 24/7, so a **session** is 24 hours from `session_open` in
 window and the flat-by time count from there.
 
 If `trader/config.json` does not exist, run `python3 cdt.py setup` first and
-tell the user the defaults: $5,000 account, $50 max loss per trade, $150
-daily loss limit, 3 trades a day, no leverage, longs only, paper trading.
+tell the user the defaults: 2,000 USDT per coin, each coin its own balance;
+per trade at most 2.5 % of that balance lost at the stop and 25 % of it as
+margin; 7.5 % daily loss limit and 3 trades a day per coin; no leverage,
+longs only, paper trading. The percentages follow the coin's balance, so they
+grow with wins and shrink with losses (`python3 cdt.py balance`).
 
 ## One trade, step by step
 
@@ -34,7 +37,7 @@ python3 cdt.py news --coins BTC --hours 12       # 2. headlines, funding, OI, 24
 python3 cdt.py entry check BTC --write           # 3. triggered / waiting / expired
 python3 cdt.py exit plan --write                 # 4. stop, target, flat-by, fees in R
 python3 cdt.py tm run --write                    # 5. 10,000 replays + the same rule on past days
-python3 cdt.py size --write                      # 6. size from the max loss, capped
+python3 cdt.py size --write                      # 6. size: risk % or margin % of the coin's balance
 python3 cdt.py risk                              # 7. PASS or BLOCK, with reasons
 python3 cdt.py ticket show                       # 8. the ticket in plain words
 ```

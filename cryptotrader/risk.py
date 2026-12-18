@@ -3,15 +3,16 @@
 BLOCK (the order does not get a ticket):
   coin        not in your coins list
   bracket     no stop or target, or one on the wrong side
+  balance     the coin's balance is used up
   max loss    loss at the stop, fees included, measured from the worse of the
-              plan's entry and the price right now, over max_loss_per_trade
+              plan's entry and the price right now, over risk_pct % of the coin's balance
   reward:risk under min_reward_risk
-  daily loss  today's realized loss + risk still open + this order over daily_loss_limit
-  trades      max_trades_per_day already taken this session
+  daily loss  the coin's realized loss today + its open risk + this order over daily_loss_pct %
+  trades      max_trades_per_day already taken in this coin this session
   window      past the entry window or the flat-by time
   chasing     the price already ran more than stale_pct % past the entry, or is past the stop
   leverage    above max_leverage, or above what Hyperliquid allows for the coin
-  size        notional over the position cap, margin over the cash you have, under $10
+  size        position over margin_pct % x leverage, margin over the coin's free balance, under $10
   short       a sell that opens a short while allow_short is false
   duplicate   a position in this coin is already open
 WARN (shown, not blocking):
@@ -19,6 +20,8 @@ WARN (shown, not blocking):
 """
 import datetime
 
+from . import ledger
+from .accounts import coin_account
 from .core import D, digest, iso, parse_time, session_of
 from .data import funding_apr
 from .sizing import MIN_NOTIONAL, order_core
@@ -26,7 +29,7 @@ from .sizing import MIN_NOTIONAL, order_core
 FRESH_MINUTES = 15
 
 
-def check_order(o, cfg, now, price, meta_row, stats):
+def check_order(o, cfg, now, price, meta_row, stats, acct):
     checks = []
 
     def add(name, ok, msg, level="BLOCK"):
@@ -48,8 +51,10 @@ def check_order(o, cfg, now, price, meta_row, stats):
         p = D(price)
         ref = max(entry, p) if long_ else min(entry, p)
     loss = (abs(ref - stop) + fee * (ref + stop)) * size
-    add("max loss", loss <= D(cfg["max_loss_per_trade"]) * D("1.005"),
-        "loss at the stop $%.2f (from %s) vs your max $%.2f" % (loss, ref, cfg["max_loss_per_trade"]))
+    add("balance", acct["balance"] > 0, "%s balance %.2f USDT" % (coin, acct["balance"]))
+    add("max loss", loss <= D(str(acct["risk_usd"])) * D("1.005"),
+        "loss at the stop $%.2f (from %s) vs the risk budget $%.2f (%s %% of %.2f)" % (
+            loss, ref, acct["risk_usd"], cfg["risk_pct"], acct["balance"]))
 
     rr = (abs(target - entry) / abs(entry - stop)) if entry != stop else D(0)
     add("reward:risk", rr >= D(str(cfg["min_reward_risk"])) - D("0.001"),
@@ -57,11 +62,11 @@ def check_order(o, cfg, now, price, meta_row, stats):
 
     lost = max(0.0, -stats["realized"])
     total = lost + stats["open_risk"] + float(loss)
-    add("daily loss", total <= float(cfg["daily_loss_limit"]) + 0.005,
-        "today: realized loss $%.2f + open risk $%.2f + this $%.2f = $%.2f vs limit $%.2f" % (
-            lost, stats["open_risk"], loss, total, cfg["daily_loss_limit"]))
+    add("daily loss", total <= acct["daily_loss_usd"] + 0.005,
+        "%s today: realized loss $%.2f + open risk $%.2f + this $%.2f = $%.2f vs limit $%.2f (%s %%)" % (
+            coin, lost, stats["open_risk"], loss, total, acct["daily_loss_usd"], cfg["daily_loss_pct"]))
     add("trades", stats["trades"] < int(cfg["max_trades_per_day"]),
-        "%d of %d trades taken this session" % (stats["trades"], cfg["max_trades_per_day"]))
+        "%d of %d %s trades taken this session" % (stats["trades"], cfg["max_trades_per_day"], coin))
 
     open_, end = session_of(now, cfg["session_open"])
     deadline = min(end, open_ + datetime.timedelta(hours=float(cfg["entry_window_hours"])))
@@ -86,11 +91,11 @@ def check_order(o, cfg, now, price, meta_row, stats):
         "%gx vs your max %gx (Hyperliquid allows %sx on %s)" % (lev, cfg["max_leverage"], max_coin, coin))
 
     notional = size * entry
-    cap = D(cfg["account"]) * lev * D(cfg["max_position_pct"]) / 100
-    cash = D(cfg["account"]) + D(str(stats.get("realized_all", 0.0))) - D(str(stats.get("open_margin", 0.0)))
+    cap = D(str(acct["margin_usd"])) * lev
+    free = D(str(acct["free"]))
     margin = notional / lev
-    add("size", MIN_NOTIONAL <= notional <= cap * D("1.0001") and margin <= cash,
-        "notional $%.2f (cap $%.2f), margin $%.2f of $%.2f free" % (notional, cap, margin, cash))
+    add("size", MIN_NOTIONAL <= notional <= cap * D("1.0001") and margin <= free,
+        "position $%.2f (cap $%.2f), margin $%.2f of $%.2f free in %s" % (notional, cap, margin, free, coin))
 
     opening_short = not long_
     add("short", (not opening_short) or cfg["allow_short"],
@@ -111,9 +116,15 @@ def check_order(o, cfg, now, price, meta_row, stats):
             "reasons": [c["message"] for c in blocked]}
 
 
-def run(orders_doc, cfg, now, prices, meta, stats):
-    results = [check_order(o, cfg, now, prices.get(o["coin"]), (meta or {}).get(o["coin"]), stats)
-               for o in orders_doc["orders"]]
+def run(orders_doc, cfg, now, prices, meta, ledger_doc):
+    """ledger_doc: trader/ledger.json. Each coin is checked against its own balance and stats."""
+    open_, end = session_of(now, cfg["session_open"])
+    results = []
+    for o in orders_doc["orders"]:
+        c = o["coin"]
+        results.append(check_order(o, cfg, now, prices.get(c), (meta or {}).get(c),
+                                   ledger.session_stats(ledger_doc, open_, end, c),
+                                   coin_account(cfg, c, ledger_doc)))
     return {"checked_at": iso(now), "results": results}
 
 

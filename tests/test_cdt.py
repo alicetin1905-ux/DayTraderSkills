@@ -17,9 +17,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import cdt  # noqa: E402
-from cryptotrader import alerts, broker, exitplan, ledger, news, risk, setups, sizing, timemachine  # noqa: E402
-from cryptotrader.core import (DEFAULT_CONFIG, TraderError, floor_size, parse_time, round_px,  # noqa: E402
-                               session_of, ts)
+from cryptotrader import (accounts, alerts, broker, exitplan, ledger, news, risk, setups, sizing,  # noqa: E402
+                          timemachine)
+from cryptotrader.core import (DEFAULT_CONFIG, TraderError, floor_size, load_config, parse_time,  # noqa: E402
+                               round_px, session_of, ts)
 
 FIX = os.path.join(ROOT, "tests", "fixtures", "hl-2026-12-18")
 
@@ -155,34 +156,65 @@ PLAN = {"coin": "BTC", "side": "long", "entry": 45365.0, "stop": 45071.0, "targe
         "session_end": "2026-12-19T00:00:00Z", "created_at": "2026-12-18T00:27:00Z"}
 
 
+def led_trade(coin="BTC", status="closed", pnl=0.0, opened="2026-12-18T00:05:00Z", **kw):
+    t = {"id": "T", "mode": "paper", "status": status, "coin": coin, "side": "buy", "size": 0.01, "fill": 100.0,
+         "stop": 99.0, "target": 101.0, "flat_by": "2026-12-18T23:55:00Z", "loss_at_stop": 1.0, "margin": 1.0,
+         "opened_at": opened, "pnl": pnl}
+    t.update(kw)
+    return t
+
+
 class SizeRisk(unittest.TestCase):
     def test_loss_limited(self):
-        doc = sizing.size(PLAN, cfg(max_loss_per_trade=10.0))
+        doc = sizing.size(PLAN, cfg(risk_pct=0.5, leverage=5, max_leverage=5))     # 0.5 % of 2000 = $10
         o = doc["orders"][0]
         self.assertEqual(o["size"], 0.02987)     # 10 / (294 + fees 40.70)
         self.assertLessEqual(o["loss_at_stop"], 10.0)
-        self.assertEqual(o["limited_by"], "max loss per trade")
+        self.assertTrue(o["limited_by"].startswith("risk"), o["limited_by"])
 
-    def test_cap_limited(self):
-        o = sizing.size(PLAN, cfg())["orders"][0]
-        self.assertEqual(o["size"], 0.0551)
+    def test_margin_limited(self):
+        o = sizing.size(PLAN, cfg(leverage=5, max_leverage=5))["orders"][0]
+        self.assertEqual(o["size"], 0.0551)      # 25 % of 2000 = $500 margin x 5 = $2,500
         self.assertLessEqual(o["notional"], 2500)
+        self.assertLessEqual(o["margin"], 500)
+        self.assertTrue(o["limited_by"].startswith("margin"), o["limited_by"])
 
     def test_under_minimum(self):
         with self.assertRaises(TraderError):
-            sizing.size(PLAN, cfg(max_loss_per_trade=0.05))
+            sizing.size(PLAN, cfg(risk_pct=0.0025))
 
-    def stats(self, **kw):
-        s = {"trades": 0, "realized": 0.0, "open_risk": 0.0, "realized_all": 0.0, "open_margin": 0.0,
-             "open_coins": []}
-        s.update(kw)
-        return s
+    def test_budgets_follow_the_coin_balance(self):
+        c = cfg(leverage=5, max_leverage=5)
+        a = accounts.coin_account(c, "BTC", {"trades": []})
+        self.assertEqual((a["balance"], a["risk_usd"], a["margin_usd"], a["position_usd"]), (2000, 50, 500, 2500))
+        won = {"trades": [led_trade(pnl=400.0), led_trade("ETH", pnl=-1000.0)]}
+        a = accounts.coin_account(c, "BTC", won)
+        self.assertEqual((a["balance"], a["risk_usd"], a["margin_usd"]), (2400, 60, 600))
+        e = accounts.coin_account(c, "ETH", won)
+        self.assertEqual((e["balance"], e["risk_usd"], e["margin_usd"], e["position_usd"]), (1000, 25, 250, 1250))
+        o = sizing.size(PLAN, c, acct=accounts.coin_account(c, "BTC", won))["orders"][0]
+        self.assertEqual(o["size"], 0.06613)     # $600 x 5 / 45365
+        with self.assertRaises(TraderError):
+            sizing.size(PLAN, c, acct=accounts.coin_account(c, "BTC", {"trades": [led_trade(pnl=-2000.0)]}))
 
-    def verdict(self, c=None, now="2026-12-18 00:27", price=45380.0, stats=None, plan=PLAN):
+    def test_legacy_config_becomes_percentages(self):
+        d = tempfile.mkdtemp()
+        try:
+            path = os.path.join(d, "config.json")
+            with open(path, "w") as fh:
+                json.dump({"account": 4000, "max_loss_per_trade": 40, "daily_loss_limit": 120,
+                           "max_position_pct": 50}, fh)
+            c = load_config(path)
+            self.assertEqual(c["balances"], {"BTC": 4000.0, "ETH": 4000.0, "SOL": 4000.0, "HYPE": 4000.0})
+            self.assertEqual((c["risk_pct"], c["margin_pct"], c["daily_loss_pct"]), (1.0, 50.0, 3.0))
+        finally:
+            shutil.rmtree(d)
+
+    def verdict(self, c=None, now="2026-12-18 00:27", price=45380.0, led=None, plan=PLAN):
         c = c or cfg()
         doc = sizing.size(plan, c)
         return risk.run(doc, c, T(now), {"BTC": price}, {"BTC": {"maxLeverage": 40, "funding": 0.0000125}},
-                        stats or self.stats())["results"][0]
+                        led or {"trades": []})["results"][0]
 
     def test_pass(self):
         r = self.verdict()
@@ -192,9 +224,12 @@ class SizeRisk(unittest.TestCase):
         self.assertIn("chasing", self.failed(self.verdict(price=45700.0)))
         self.assertIn("chasing", self.failed(self.verdict(price=45000.0)))
         self.assertIn("window", self.failed(self.verdict(now="2026-12-18 12:01")))
-        self.assertIn("trades", self.failed(self.verdict(stats=self.stats(trades=3))))
-        self.assertIn("daily loss", self.failed(self.verdict(stats=self.stats(realized=-140.0))))
-        self.assertIn("duplicate", self.failed(self.verdict(stats=self.stats(open_coins=["BTC"]))))
+        self.assertIn("trades", self.failed(self.verdict(led={"trades": [led_trade()] * 3})))
+        self.assertIn("daily loss", self.failed(self.verdict(led={"trades": [led_trade(pnl=-140.0)]})))
+        self.assertIn("duplicate", self.failed(self.verdict(led={"trades": [led_trade(status="open")]})))
+        # another coin's trades and losses do not count against BTC
+        other = {"trades": [led_trade("ETH")] * 3 + [led_trade("ETH", pnl=-140.0), led_trade("ETH", status="open")]}
+        self.assertEqual(self.verdict(led=other)["verdict"], "PASS")
         self.assertIn("reward:risk", self.failed(self.verdict(c=cfg(min_reward_risk=1.5))))
         short = dict(PLAN, side="short", stop=45659.0, target=45071.0)
         self.assertIn("short", self.failed(self.verdict(plan=short, price=45360.0)))
@@ -215,7 +250,7 @@ class Broker(unittest.TestCase):
         self.c = cfg()
         self.orders = sizing.size(PLAN, self.c)
         self.now = T("2026-12-18 00:27")
-        self.risk = risk.run(self.orders, self.c, self.now, {"BTC": 45380.0}, {}, SizeRisk().stats())
+        self.risk = risk.run(self.orders, self.c, self.now, {"BTC": 45380.0}, {}, {"trades": []})
 
     def test_yes_only(self):
         for no in ("no", "nee", "yes please do it later", "", None, "maybe"):
@@ -305,6 +340,8 @@ class Flow(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         os.environ["CDT_DIR"] = self.dir
+        with open(os.path.join(self.dir, "config.json"), "w") as fh:
+            json.dump({"leverage": 5, "max_leverage": 5}, fh)      # 2000 per coin, $500 margin x 5
 
     def tearDown(self):
         os.environ.pop("CDT_DIR", None)
@@ -356,7 +393,10 @@ class Flow(unittest.TestCase):
         rc, txt = self.run_cli("ledger", now="2026-12-18 03:00")
         self.assertIn("CLOSED T1 BTC by stop at 45071.0: -$9.84", txt)
         rc, txt = self.run_cli("risk", now="2026-12-18 03:00")
-        self.assertIn("1 of 3 trades taken", txt)
+        self.assertIn("1 of 3 BTC trades taken", txt)
+        rc, txt = self.run_cli("balance", now="2026-12-18 03:00")
+        self.assertIn("1,990.16", txt)          # BTC: 2000 - 9.84; the others untouched
+        self.assertEqual(txt.count("2,000.00"), 7)
 
     def test_scan_and_errors(self):
         rc, txt = self.run_cli("scan", "--write", now="2026-12-18 13:00")

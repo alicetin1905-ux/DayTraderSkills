@@ -37,11 +37,11 @@ DEFAULT_CONFIG = {
     "flat_before_end_minutes": 5,     # flat this long before the next session opens
     "max_hold_hours": 0,              # 0 = hold until the flat-by time at most
     "allow_short": False,             # perps can short; off until you turn it on
-    "account": 5000.0,                # USD you trade with
-    "max_loss_per_trade": 50.0,       # USD lost if the stop fills at its price, fees included
-    "daily_loss_limit": 150.0,        # USD; no new trades once today's realized loss reaches it
-    "max_trades_per_day": 3,
-    "max_position_pct": 50.0,         # max notional per trade, % of account x leverage
+    "balances": {c: 2000.0 for c in COINS},   # starting USDT per coin; each coin trades its own pot
+    "risk_pct": 2.5,                  # max loss at the stop per trade, % of the coin's balance, fees included
+    "margin_pct": 25.0,               # max margin per trade, % of the coin's balance (position = margin x leverage)
+    "daily_loss_pct": 7.5,            # per coin: no new trades once today's loss + open risk would pass this
+    "max_trades_per_day": 3,          # per coin, per session
     "leverage": 1,                    # 1 = no leverage
     "max_leverage": 1,                # risk blocks anything above this
     "min_reward_risk": 1.0,
@@ -175,6 +175,7 @@ def path_in(name):
 def load_config(path=None):
     cfg = dict(DEFAULT_CONFIG)
     path = path or path_in("config.json")
+    user = {}
     if os.path.exists(path):
         try:
             with open(path) as fh:
@@ -183,7 +184,24 @@ def load_config(path=None):
             raise TraderError("%s is not valid JSON: %s" % (path, e))
         cfg.update({k: v for k, v in user.items() if not k.startswith("_")})
     cfg["coins"] = [c.upper() for c in cfg["coins"]]
+    if os.path.exists(path):
+        _from_legacy(cfg, user)
+    cfg["balances"] = {k.upper(): float(v) for k, v in cfg["balances"].items()}
     return cfg
+
+
+def _from_legacy(cfg, user):
+    """Older configs had one account and dollar limits: turn them into per-coin percentages."""
+    if "account" not in user or "balances" in user:
+        return
+    acct = float(user["account"]) or 1.0
+    cfg["balances"] = {c: acct for c in cfg["coins"]}
+    if "max_loss_per_trade" in user and "risk_pct" not in user:
+        cfg["risk_pct"] = float(user["max_loss_per_trade"]) / acct * 100
+    if "max_position_pct" in user and "margin_pct" not in user:
+        cfg["margin_pct"] = float(user["max_position_pct"])
+    if "daily_loss_limit" in user and "daily_loss_pct" not in user:
+        cfg["daily_loss_pct"] = float(user["daily_loss_limit"]) / acct * 100
 
 
 def read_json(name, what=None, required=True):

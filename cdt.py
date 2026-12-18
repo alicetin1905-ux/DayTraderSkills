@@ -31,7 +31,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from cryptotrader import (alerts, broker, dashboard, data, exitplan, ledger, news, risk,  # noqa: E402
+from cryptotrader import (accounts, alerts, broker, dashboard, data, exitplan, ledger, news, risk,  # noqa: E402
                           scanner, setups, sizing, timemachine)
 from cryptotrader.core import (INTERVALS, TraderError, from_ts, iso, load_config,  # noqa: E402
                                parse_time, path_in, read_json, session_label, session_of,
@@ -105,8 +105,9 @@ def cmd_setup(a, cfg):
     else:
         os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
         shutil.copy(os.path.join(HERE, "config.example.json"), target)
-        print("Wrote %s: coins %s, paper trading, $5,000 account, $50 max loss per trade." % (
-            target, ", ".join(load_config(target)["coins"])))
+        c = load_config(target)
+        print("Wrote %s: coins %s, paper trading, %s USDT per coin, risk %s %% and margin %s %% of each balance." % (
+            target, ", ".join(c["coins"]), "{:,.0f}".format(min(c["balances"].values())), c["risk_pct"], c["margin_pct"]))
     try:
         m = data.hl_meta(load_config(target)["coins"], a.offline)
         for c, r in m.items():
@@ -276,7 +277,8 @@ def cmd_tm(a, cfg):
 def cmd_size(a, cfg):
     p = read_json("plan.json", "plan (run exit plan --write)")
     now = get_now(a)
-    doc = sizing.size(p, cfg, meta_for(a, [p["coin"]]), now)
+    acct = accounts.coin_account(cfg, p["coin"], ledger.load())
+    doc = sizing.size(p, cfg, meta_for(a, [p["coin"]]), now, acct)
     if a.write:
         write_json("orders.json", doc)
     out(a, doc, sizing.describe(doc) + ("\nSaved trader/orders.json. Next: python3 cdt.py risk" if a.write else ""))
@@ -288,9 +290,7 @@ def cmd_risk(a, cfg):
     coins = sorted({o["coin"] for o in orders["orders"]})
     meta = meta_for(a, coins)
     px = prices_at(a, cfg, coins, now)
-    open_, end = session_of(now, cfg["session_open"])
-    stats = ledger.session_stats(ledger.load(), open_, end)
-    doc = risk.run(orders, cfg, now, px, meta, stats)
+    doc = risk.run(orders, cfg, now, px, meta, ledger.load())
     if not a.no_write:
         write_json("risk.json", doc)
     out(a, doc, risk.describe(doc))
@@ -362,6 +362,12 @@ def cmd_ledger(a, cfg):
     text += "\nThis session: %d trades, realized %s, open risk %s." % (
         st["trades"], usd(st["realized"]), usd(st["open_risk"]))
     out(a, {"trades": led["trades"], "session": st}, text)
+
+
+def cmd_balance(a, cfg):
+    led = ledger.load()
+    rows = [accounts.coin_account(cfg, c, led) for c in cfg["coins"]]
+    out(a, rows, accounts.describe(rows, cfg))
 
 
 # ---------------------------------------------------------------- alerts
@@ -564,6 +570,8 @@ def main(argv=None):
     s.add_argument("id", nargs="?")
     s.add_argument("--price", type=float)
 
+    sub.add_parser("balance", help="per-coin balance, risk and margin budgets")
+
     s = sub.add_parser("alerts", help="price and time alerts")
     s.add_argument("action", choices=("add", "list", "check", "watch", "clear"))
     s.add_argument("--from-plan", action="store_true")
@@ -602,7 +610,7 @@ def main(argv=None):
             raise TraderError("ledger %s needs a trade id and --price" % a.action)
         {"setup": cmd_setup, "scan": cmd_scan, "news": cmd_news, "entry": cmd_entry, "exit": cmd_exit,
          "tm": cmd_tm, "size": cmd_size, "risk": cmd_risk, "ticket": cmd_ticket, "ledger": cmd_ledger,
-         "alerts": cmd_alerts, "snapshot": cmd_snapshot, "dashboard": cmd_dashboard}[a.cmd](a, cfg)
+         "alerts": cmd_alerts, "balance": cmd_balance, "snapshot": cmd_snapshot, "dashboard": cmd_dashboard}[a.cmd](a, cfg)
     except TraderError as e:
         print("cdt.py: %s" % e, file=sys.stderr)
         return 2
