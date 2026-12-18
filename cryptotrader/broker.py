@@ -36,6 +36,24 @@ def status(o, risk_doc, now):
     return "READY", ""
 
 
+def entry_words(o):
+    if o["entry_type"] == "market":
+        return "market"
+    if o["entry_type"] == "limit":
+        return "a limit at %s (the retest%s)" % (
+            o["entry"], ", cancel at %s UTC if not filled" % o["valid_until"][11:16] if o.get("valid_until") else "")
+    return "a stop-market at %s" % o["entry"]
+
+
+def live_entry_words(o):
+    if o["entry_type"] == "market":
+        return "at market"
+    if o["entry_type"] == "limit":
+        return "as a Limit at %s%s" % (o["entry"], " (cancel it at %s UTC if it has not filled)" % o["valid_until"][11:16]
+                                         if o.get("valid_until") else "")
+    return "as a Stop Market at %s" % o["entry"]
+
+
 def ladder_lines(o):
     out = []
     for k, tp in enumerate(o["take_profits"], 1):
@@ -50,7 +68,7 @@ def ticket_text(o, paper):
     if o.get("take_profits"):
         return "\n".join([
             "%s %s %s at %s on Hyperliquid, %gx leverage%s" % (
-                side, o["size"], o["coin"], "market" if o["entry_type"] == "market" else "a stop-market at %s" % o["entry"],
+                side, o["size"], o["coin"], entry_words(o),
                 o["leverage"], "  [PAPER]" if paper else "  [LIVE, real money]"),
             "  notional ~$%.2f, margin ~$%.2f" % (o["notional"], o["margin"]),
             "  stop-loss %s (reduce-only), flat by %s" % (o["stop"], o["flat_by"].replace("T", " ").replace("Z", " UTC")),
@@ -60,7 +78,7 @@ def ticket_text(o, paper):
         ])
     return "\n".join([
         "%s %s %s at %s on Hyperliquid, %gx leverage%s" % (
-            side, o["size"], o["coin"], "market" if o["entry_type"] == "market" else "a stop-market at %s" % o["entry"],
+            side, o["size"], o["coin"], entry_words(o),
             o["leverage"], "  [PAPER]" if paper else "  [LIVE, real money]"),
         "  notional ~$%.2f, margin ~$%.2f" % (o["notional"], o["margin"]),
         "  stop-loss %s, take-profit %s (both reduce-only), flat by %s" % (
@@ -77,7 +95,7 @@ def live_steps(o):
             "  1. Market %s, leverage %gx (Cross or Isolated as you prefer)." % (o["coin"], o["leverage"]),
             "  2. %s %s %s %s, with 'TP/SL' ticked: stop-loss %s, no take-profit there." % (
                 "Buy / Long" if o["side"] == "buy" else "Sell / Short", o["size"], o["coin"],
-                "at market" if o["entry_type"] == "market" else "as a Stop Market at %s" % o["entry"], o["stop"]),
+                live_entry_words(o), o["stop"]),
             "  3. Then one reduce-only Limit %s per take-profit:" % ("Sell" if o["side"] == "buy" else "Buy"),
         ] + ["       %s %s at %s" % (tp["size"], o["coin"], tp["price"]) for tp in tps]
         if o.get("trail_stop") and len(tps) > 1:
@@ -89,7 +107,7 @@ def live_steps(o):
         "Place it yourself in the Hyperliquid app (app.hyperliquid.xyz), this pack never does:",
         "  1. Market %s, leverage %gx (Cross or Isolated as you prefer)." % (o["coin"], o["leverage"]),
         "  2. %s %s %s %s." % ("Buy / Long" if o["side"] == "buy" else "Sell / Short", o["size"], o["coin"],
-                                "at market" if o["entry_type"] == "market" else "as a Stop Market at %s" % o["entry"]),
+                                live_entry_words(o)),
         "  3. Tick 'TP/SL': take-profit %s, stop-loss %s." % (o["target"], o["stop"]),
         "  4. Then log your actual fill: python3 cdt.py ledger fill %s --price <your fill>" % "<id>",
     ])
@@ -107,18 +125,20 @@ def confirm(orders_doc, risk_doc, index, reply, now, price, cfg, ledger_doc):
     if any(t.get("fingerprint") == o["fingerprint"] for t in ledger_doc["trades"]):
         raise TraderError("order #%d was already confirmed once" % index)
     paper = bool(cfg["paper"])
+    working = paper and o.get("entry_type") in ("limit", "stop-market")
     n = len(ledger_doc["trades"]) + 1
     trade = {
         "id": "T%d" % n, "mode": "paper" if paper else "live",
-        "status": "open" if paper else "pending-fill",
+        "status": "working" if working else "open" if paper else "pending-fill",
+        "entry_type": o.get("entry_type"), "entry": o["entry"], "valid_until": o.get("valid_until"),
         "coin": o["coin"], "side": o["side"], "size": o["size"],
-        "fill": (price if paper and price is not None else o["entry"]),
+        "fill": None if working else (price if paper and price is not None else o["entry"]),
         "stop": o["stop"], "stop_initial": o["stop"], "target": o["target"], "flat_by": o["flat_by"],
         "take_profits": o.get("take_profits"), "trail_stop": bool(o.get("trail_stop")),
         "loss_at_stop": o["loss_at_stop"], "margin": o["margin"], "fingerprint": o["fingerprint"],
         "opened_at": iso(now), "reply": reply,
     }
-    if paper and price is None:
+    if paper and price is None and not working:
         raise TraderError("no fresh price for %s: can't paper-fill" % o["coin"])
     ledger_doc["trades"].append(trade)
     return trade, o

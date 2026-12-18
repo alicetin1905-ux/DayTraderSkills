@@ -145,7 +145,8 @@ def replay_history(bars, sessions, plan, cfg, step):
         r = setups.evaluate(bars, end, open_, end, cfg, plan["setup"], side, level,
                             plan.get("interval", "5m"), hist)
         if r["status"] != "triggered":
-            out.append({"date": open_.date().isoformat(), "outcome": "no trigger"})
+            out.append({"date": open_.date().isoformat(),
+                        "outcome": "no retest" if r.get("breakout_bar") else "no trigger"})
             continue
         entry = r["entry"]
         i0 = by_idx[r["trigger_bar"]["t"]]
@@ -165,8 +166,12 @@ def replay_history(bars, sessions, plan, cfg, step):
         if hold:
             flat = min(flat, r["entry_time"] + datetime.timedelta(hours=hold))
         w = Walk(side, entry, stop, levels, trail)
+        if r.get("entry_mode") == "retest":
+            w.fill_bar(r["trigger_bar"]["h"], r["trigger_bar"]["l"])
         last_c = entry
         for b in bars[i0 + 1:]:
+            if w.done:
+                break
             if b["t"] + step > ts(flat):
                 break
             w.bar(b["h"], b["l"])
@@ -212,9 +217,10 @@ def run(plan, bars, cfg, replays=None, seed=None, window=2, source=None):
         pool, plan["entry"], plan["stop"], levels, first, last, plan["side"], replays, seed, window,
         bool(plan.get("trail_stop")))
     hist = replay_history(bars, sessions, plan, cfg, step)
-    fired = [h for h in hist if h["outcome"] != "no trigger"]
+    fired = [h for h in hist if h["outcome"] not in ("no trigger", "no retest")]
     hc = {k: sum(1 for h in fired if h["outcome"] == k) for k in ("target", "stop", "neither")}
     hc["partial"] = len(fired) - sum(hc.values())
+    hc["no_retest"] = sum(1 for h in hist if h["outcome"] == "no retest")
     n = float(replays)
     avg_r = sum(Rs) / n
     fee_r = plan.get("fee_r", 0.0)
@@ -273,6 +279,11 @@ def run(plan, bars, cfg, replays=None, seed=None, window=2, source=None):
     }
 
 
+def no_retest(h):
+    n = h.get("no_retest") or 0
+    return " %d more broke out but never came back for the retest (no trade)." % n if n else ""
+
+
 def describe(r):
     h = r["history"]
     if r.get("ladder"):
@@ -289,9 +300,9 @@ def describe(r):
         "  average %+.2fR, %+.2fR after fees; price at flat-by: 5 %% %s, median %s, 95 %% %s" % (
             r["avg_r"], r["avg_r_after_fees"], setups.fmt(r["price_at_flat"]["p5"]),
             setups.fmt(r["price_at_flat"]["p50"]), setups.fmt(r["price_at_flat"]["p95"])),
-        "History: the same rule on those %d sessions fired %d times: %d target, %d stop, %d neither%s." % (
+        "History: the same rule on those %d sessions fired %d times: %d target, %d stop, %d neither%s.%s" % (
             h["sessions"], h["fired"], h["target"], h["stop"], h["neither"],
-            "" if h["avg_r"] is None else " (average %+.2fR)" % h["avg_r"]),
+            "" if h["avg_r"] is None else " (average %+.2fR)" % h["avg_r"], no_retest(h)),
         "Verdict: %s (target %.1f %% of decided replays, break-even after fees %.1f %%)." % (
             r["verdict"], r["share_target"], r["breakeven_share"]),
     ]
@@ -322,9 +333,9 @@ def describe_ladder(r):
         "  average %+.2fR, %+.2fR after fees; price at flat-by: 5 %% %s, median %s, 95 %% %s" % (
             r["avg_r"], r["avg_r_after_fees"], setups.fmt(r["price_at_flat"]["p5"]),
             setups.fmt(r["price_at_flat"]["p50"]), setups.fmt(r["price_at_flat"]["p95"])),
-        "History: the same rule on those %d sessions fired %d times: %d every TP, %d partly, %d stop, %d neither%s." % (
+        "History: the same rule on those %d sessions fired %d times: %d every TP, %d partly, %d stop, %d neither%s.%s" % (
             h["sessions"], h["fired"], h["target"], h["partial"], h["stop"], h["neither"],
-            "" if h["avg_r"] is None else " (average %+.2fR)" % h["avg_r"]),
+            "" if h["avg_r"] is None else " (average %+.2fR)" % h["avg_r"], no_retest(h)),
         "Verdict: %s (average %+.2fR after fees)." % (r["verdict"], r["avg_r_after_fees"]),
     ]
     for n_ in r["notes"]:

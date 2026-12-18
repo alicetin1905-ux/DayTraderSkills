@@ -29,12 +29,17 @@ STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 # ------------------------------------------------------------------ data
 
-def follow(bars, trigger_t, plan, flat_t):
+def follow(bars, trigger_t, plan, flat_t, fill_bar=None):
     """What happened after the trigger bar, walked with the plan's stop and take-profits:
     state stop / trail (stopped after a take-profit) / target (every take-profit) / flat / open,
     with every fill and its time."""
     w = Walk(plan["side"], plan["entry"], plan["stop"], plan_levels(plan), bool(plan.get("trail_stop")))
     fills = []
+    if fill_bar:                       # filled by a limit on the retest: the stop counts in that bar
+        for kind, px, _ in w.fill_bar(fill_bar["h"], fill_bar["l"]):
+            fills.append({"kind": kind, "price": px, "at": from_ts(trigger_t + STEP)})
+        if w.done:
+            return {"state": "stop", "at": fills[-1]["at"], "fills": fills, "hit": 0, "stop": w.stop}
     for b in bars:
         if b["t"] <= trigger_t:
             continue
@@ -73,7 +78,17 @@ def coin_report(coin, bars, now, cfg, meta_row=None, replays=None):
                      "or_low": pick.get("or_low"), "level": pick.get("level"),
                      "session_open": iso(open_), "session_end": iso(end), "status": "triggered",
                      "interval": "5m"}
+        if pick.get("entry_mode") == "retest":
+            entry_doc.update(entry_mode="retest", breakout_time=iso(pick["breakout_time"]),
+                             breakout_close=pick["breakout_close"], valid_until=iso(pick["retest_until"]))
         rep["mode"] = "triggered"
+    elif orb["status"] == "retest":
+        entry_doc = {"coin": coin, "setup": "orb", "side": orb["side"], "entry": orb["entry"], "entry_time": None,
+                     "or_high": orb["or_high"], "or_low": orb["or_low"], "level": orb["level"],
+                     "session_open": iso(open_), "session_end": iso(end), "status": "retest",
+                     "interval": "5m", "entry_mode": "retest", "breakout_time": iso(orb["breakout_time"]),
+                     "breakout_close": orb["breakout_close"], "valid_until": iso(orb["retest_until"])}
+        rep["mode"] = "retest"
     elif orb["status"] == "waiting" and orb.get("or_high") is not None:
         side = "long" if direction != "short" else "short"
         lvl = orb["or_high"] if side == "long" else orb["or_low"]
@@ -99,7 +114,8 @@ def coin_report(coin, bars, now, cfg, meta_row=None, replays=None):
         if rep["plan"] and rep["mode"] == "triggered":
             p = rep["plan"]
             trig_t = pick["trigger_bar"]["t"]
-            f = follow(closed, trig_t, p, ts(parse_time(p["flat_by"])))
+            fb = pick["trigger_bar"] if pick.get("entry_mode") == "retest" else None
+            f = follow(closed, trig_t, p, ts(parse_time(p["flat_by"])), fb)
             sign = 1 if p["side"] == "long" else -1
             run = sign * (price - p["entry"]) / p["entry"] * 100
             if f["state"] == "open" and f["hit"]:
@@ -267,6 +283,13 @@ def status_pill(rep):
         return '<span class="pill">%s getriggerd</span>' % esc(rep["orb"]["setup"])
     if rep["mode"] == "pending":
         return '<span class="pill wait">ORB wacht: close boven %s nodig</span>' % esc(fp(rep["orb"]["or_high"]))
+    o = rep["orb"]
+    if rep["mode"] == "retest":
+        return '<span class="pill wait">ORB uitgebroken %s: limit op %s wacht op de retest tot %s</span>' % (
+            esc(lt(o["breakout_time"])), esc(fp(o["entry"])), esc(lt(o["retest_until"])))
+    if o["status"] == "expired" and o.get("breakout_bar"):
+        return '<span class="pill">ORB uitgebroken %s, maar geen retest van %s: geen trade</span>' % (
+            esc(lt(o["breakout_time"])), esc(fp(o["entry"])))
     st = rep["orb"]["status"]
     label = {"forming": "opening range vormt zich", "expired": "geen setup, venster dicht",
              "no-data": "geen data"}.get(st, st)
@@ -334,12 +357,17 @@ def chart_data(r, days=4):
     if bars and ts(r["session_open"]) >= bars[0]["t"]:
         marks.append({"time": lt_ts(ts(r["session_open"])), "position": "aboveBar", "color": "#a1937f",
                       "shape": "square", "text": "sessie"})
+    if orb.get("breakout_bar") and orb["breakout_bar"]["t"] >= (bars[0]["t"] if bars else 0):
+        marks.append({"time": lt_ts(orb["breakout_bar"]["t"]), "position": "aboveBar" if orb["side"] == "long"
+                      else "belowBar", "color": "#bdbdbd", "shape": "arrowDown" if orb["side"] == "long" else "arrowUp",
+                      "text": "uitbraak"})
     if p and r["mode"] == "triggered":
         pick = orb if orb["status"] == "triggered" else r["bounce"]
         long_ = p["side"] == "long"
         marks.append({"time": lt_ts(pick["trigger_bar"]["t"]), "position": "belowBar" if long_ else "aboveBar",
                       "color": ENTRY_C, "shape": "arrowUp" if long_ else "arrowDown",
-                      "text": "%s %s" % (p["setup"], p["side"])})
+                      "text": "retest %s" % p["side"] if pick.get("entry_mode") == "retest"
+                      else "%s %s" % (p["setup"], p["side"])})
         tr = r.get("trade") or {}
         for f in tr.get("fills", []):
             if f["kind"] == "flat-by":
@@ -537,7 +565,9 @@ def coin_page(r, doc):
     chart = chart_card(r)
     plan_html = ""
     if p:
-        title = "Plan" if r["mode"] == "triggered" else "Als het nu uitbreekt (nog niet getriggerd)"
+        title = ("Plan" if r["mode"] == "triggered" else
+                 "Limit-order op de retest (nog niet gevuld, geldig tot %s)" % lt(parse_time(p["valid_until"]))
+                 if r["mode"] == "retest" else "Als het nu uitbreekt (nog niet getriggerd)")
         plan_html = """<div class="card"><h3>%s</h3><table>
 <tr><td>Setup</td><td>%s %s</td></tr><tr><td>Entry</td><td>%s%s</td></tr>
 <tr><td>Stop</td><td>%s (%s, %.2f %%)</td></tr>%s
@@ -551,7 +581,7 @@ def coin_page(r, doc):
     tm_html = ""
     if tm:
         h = tm["history"]
-        days = [d for d in h["days"] if d["outcome"] != "no trigger"][-12:]
+        days = [d for d in h["days"] if d.get("entry_at")][-12:]
         dl = "".join("<tr><td>%s</td><td>%s</td><td>%s</td><td class='%s'>%s</td><td>%+.2fR</td></tr>" % (
             esc(local(parse_time(d["entry_at"])).strftime("%d-%m")), esc(lt(parse_time(d["entry_at"]))),
             esc(fp(d.get("entry"))),
@@ -585,7 +615,8 @@ def coin_page(r, doc):
             tm["avg_r"], tm["avg_r_after_fees"], esc(fp(tm["price_at_flat"]["p5"])), esc(fp(tm["price_at_flat"]["p50"])),
             esc(fp(tm["price_at_flat"]["p95"])), tm["replays"], tm["seed"], tm["pool_sessions"],
             esc(tm["pool_from"]), esc(tm["pool_to"]),
-            h["sessions"], h["fired"], hist_txt,
+            h["sessions"], h["fired"], hist_txt + (
+                ", %d keer uitgebroken zonder retest (geen trade)" % h["no_retest"] if h.get("no_retest") else ""),
             "" if h["avg_r"] is None else ", gemiddeld %+.2fR" % h["avg_r"], dl)
     elif r.get("tm_error"):
         tm_html = '<div class="card"><h3>Time Machine</h3><p class="mute">%s</p></div>' % esc(r["tm_error"])

@@ -171,11 +171,21 @@ def entry_doc(coin, r, now, source):
          "level": r.get("level"), "or_high": r.get("or_high"), "or_low": r.get("or_low"),
          "session_open": iso(r["session_open"]), "session_end": iso(r["session_end"]),
          "deadline": iso(r["deadline"]), "note": r.get("note"), "checked_at": iso(now), "source": source}
+    if r.get("entry_mode") == "retest":
+        d.update(entry_mode="retest", breakout_time=iso(r["breakout_time"]), breakout_close=r["breakout_close"],
+                 valid_until=iso(r["retest_until"]),
+                 fill_bar={"h": r["trigger_bar"]["h"], "l": r["trigger_bar"]["l"]} if r.get("trigger_bar") else None)
     return d
 
 
 def entry_line(coin, r):
     s = r["status"]
+    if s == "triggered" and r.get("entry_mode") == "retest":
+        return "%s %s: TRIGGERED %s at %s on the retest, %s UTC. %s." % (
+            coin, r["setup"], r["side"], setups.fmt(r["entry"]), r["entry_time"].strftime("%H:%M"),
+            r["note"][:1].upper() + r["note"][1:])
+    if s == "retest":
+        return "%s %s: RETEST: %s. Plan it now: python3 cdt.py exit plan --write" % (coin, r["setup"], r["note"])
     if s == "triggered":
         return "%s %s: TRIGGERED %s at %s UTC, close %s (level %s)." % (
             coin, r["setup"], r["side"], r["entry_time"].strftime("%H:%M"), setups.fmt(r["entry"]),
@@ -206,8 +216,8 @@ def cmd_entry(a, cfg):
     for n in range(a.max_checks):
         r = entry_status(a, cfg, coin, now)
         print("%s  %s" % (now.strftime("%H:%M:%S"), entry_line(coin, r)), flush=True)
-        if r["status"] in ("triggered", "expired"):
-            if r["status"] == "triggered":
+        if r["status"] in ("triggered", "expired", "retest"):
+            if r["status"] in ("triggered", "retest"):
                 write_json("entry.json", entry_doc(coin, r, now, src))
                 print("Saved trader/entry.json. Next: python3 cdt.py exit plan --write")
             return
@@ -239,7 +249,7 @@ def cmd_exit(a, cfg):
              "source": source_of(a, cfg)}
     else:
         e = read_json("entry.json", "entry (run entry check COIN --write)")
-        if e["status"] != "triggered":
+        if e["status"] not in ("triggered", "retest"):
             raise TraderError("trader/entry.json says %s, not triggered: plan with --coin --entry --pending "
                               "for an entry that has not happened yet" % e["status"])
     if e.get("side") is None:
@@ -319,7 +329,12 @@ def cmd_ticket(a, cfg):
     px = prices_at(a, cfg, [o["coin"]], now).get(o["coin"]) if o else None
     trade, o = broker.confirm(orders, risk_doc, a.index, a.reply, now, px, cfg, led)
     ledger.save(led)
-    if trade["mode"] == "paper":
+    if trade["status"] == "working":
+        print("PAPER order %s: %s %s %s %s at %s, waiting until %s UTC. Stop %s." % (
+            trade["id"], trade["side"].upper(), trade["entry_type"].upper(), trade["size"], trade["coin"],
+            trade["entry"], (trade.get("valid_until") or trade["flat_by"])[11:16], trade["stop"]))
+        print("python3 cdt.py ledger fills it when a bar trades back to %s, or cancels it after that." % trade["entry"])
+    elif trade["mode"] == "paper":
         tgt = ("take-profits " + ", ".join("%s x %s" % (tp["price"], tp["size"]) for tp in trade["take_profits"])
                if trade.get("take_profits") else "target %s" % trade["target"])
         print("PAPER fill %s: %s %s %s at %s. Stop %s, %s, flat by %s." % (
@@ -359,7 +374,12 @@ def cmd_ledger(a, cfg):
     if events:
         ledger.save(led)
     for t, f in events:
-        if t["status"] == "closed" and f is t["fills"][-1]:
+        if f["kind"] == "filled":
+            print("FILLED %s %s: %s %s at %s (the retest), stop %s." % (
+                t["id"], t["coin"], t["side"].upper(), t["size"], t["fill"], t["stop"]))
+        elif f["kind"] == "cancelled":
+            print("CANCELLED %s %s: the limit at %s never filled." % (t["id"], t["coin"], f["price"]))
+        elif t["status"] == "closed" and f is t["fills"][-1]:
             print("CLOSED %s %s by %s at %s: %s" % (t["id"], t["coin"], t["exit_reason"], t["exit"],
                                                     usd(t["pnl"])))
         else:

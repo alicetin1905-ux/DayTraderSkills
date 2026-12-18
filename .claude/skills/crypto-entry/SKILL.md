@@ -3,7 +3,8 @@ name: crypto-entry
 description: >-
   Entry Timer for BTC, ETH, SOL and HYPE. Watches a setup bar by bar and says
   the moment to get in: opening-range breakout (default), a breakout of a
-  level you give, or an oversold bounce. Only a CLOSED bar beyond the level
+  level you give, or an oversold bounce; with entry_mode retest it waits for
+  the pullback to the level after the breakout (a limit order). Only a CLOSED bar beyond the level
   counts, never a wick. Says forming, waiting (and how far), triggered (time
   and price) or expired, and writes trader/entry.json for /crypto-exit. Never
   places an order. Use when the user says "tell me when to get in", "watch
@@ -36,13 +37,22 @@ python3 cdt.py --now "2026-12-18 00:27" entry check BTC   # replay (UTC)
   previous bar's high (short: over 70, then a close below the previous low).
 - **Time**: the trigger time is the bar's close time; no entries after
   `entry_window_hours` (12) from the open.
+- **Retest** (`"entry_mode": "retest"`, orb and breakout): the breakout bar
+  is the signal, not the entry. A limit order at the level (the range high for
+  a long orb) waits up to `retest_bars` (12 = 1 hour) for a later bar to trade
+  back to it. Status `RETEST` while it waits, `TRIGGERED` at the level when a
+  bar comes back (that bar is the fill bar, and a stop inside it counts), and
+  `EXPIRED` ("never came back") if it doesn't: then there is no trade.
 
 ## Steps
 
 1. Check `/crypto-news` for the coin first.
 2. Run `entry check COIN`. One line to the user: the status, the range or
    level, the last close and how far it is from the trigger.
-3. Waiting: offer `entry watch` (it runs until the trigger; in Claude Code it
+3. Retest: run with `--write`, then `/crypto-exit` plans the limit order;
+   size, risk and the ticket follow as usual, and a paper limit order stays
+   "working" in the ledger until it fills or `valid_until` passes.
+   Waiting: offer `entry watch` (it runs until the trigger; in Claude Code it
    can also run with /loop). Triggered: run with `--write` and go to
    `/crypto-exit`. A trigger long ago is stale: the risk check blocks entries
    that ran more than `stale_pct` past the entry.

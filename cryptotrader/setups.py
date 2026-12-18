@@ -13,6 +13,15 @@ Setups (long by default; "short" mirrors each rule, "both" takes the first):
   bounce    oversold bounce: RSI(14) on the bars dipped under 30 within the
             last 12 bars, then a bar closes above the previous bar's high
             (short: RSI over 70, then a close below the previous low).
+
+Entry mode (config "entry_mode", orb and breakout only):
+  breakout  enter at the close of the bar that breaks out (default).
+  retest    after the breakout, wait for a pullback: a limit order at the level
+            (the range high for a long orb) that fills when a later bar trades
+            back to it, within retest_bars bars (12 = 1 hour) and the entry
+            window. Status "retest" while it waits; "expired" if the price never
+            came back. The entry is then the level itself, and the bar that
+            filled it is the trigger bar.
 """
 import datetime
 
@@ -147,6 +156,8 @@ def evaluate(bars, now, open_, end, cfg, setup="orb", direction="long", level=No
     else:
         trig = _bounce(history or [], sbars, sides, step, deadline)
         levels = None
+    if trig and setup in ("orb", "breakout") and cfg.get("entry_mode") == "retest":
+        return _retest(res, trig, sbars, now, deadline, step, int(cfg.get("retest_bars") or 12))
     if trig:
         b, side, lvl = trig
         res.update(status="triggered", side=side, trigger_bar=b, entry=b["c"],
@@ -175,6 +186,32 @@ def evaluate(bars, now, open_, end, cfg, setup="orb", direction="long", level=No
         res["note"] = "RSI(14) %.1f: waiting for %s" % (r[-1] or 0, " / ".join(
             "a dip under 30 and a close above the prior high" if s == "long"
             else "a push over 70 and a close below the prior low" for s in sides))
+    return res
+
+
+def _retest(res, trig, sbars, now, deadline, step, nbars):
+    """After the breakout bar b: the first later bar that trades back to the level fills a
+    limit order there. Until then status "retest"; past retest_until, "expired"."""
+    b, side, lvl = trig
+    until = min(deadline, from_ts(b["t"] + step + nbars * step))
+    res.update(side=side, level=lvl, entry=lvl, entry_mode="retest", breakout_bar=b,
+               breakout_time=from_ts(b["t"] + step), breakout_close=b["c"], retest_until=until)
+    for x in sbars:
+        if x["t"] <= b["t"] or x["t"] + step > ts(until):
+            continue
+        if (x["l"] <= lvl) if side == "long" else (x["h"] >= lvl):
+            res.update(status="triggered", trigger_bar=x, entry_time=from_ts(x["t"] + step),
+                       note="broke out at %s UTC (close %s), filled on the retest of %s at %s UTC" % (
+                           hm(res["breakout_time"]), fmt(b["c"]), fmt(lvl), hm(from_ts(x["t"] + step))))
+            return res
+    if now >= until:
+        res["status"] = "expired"
+        res["note"] = "broke out at %s UTC (close %s) but never came back to %s by %s UTC: no trade" % (
+            hm(res["breakout_time"]), fmt(b["c"]), fmt(lvl), hm(until))
+    else:
+        res["status"] = "retest"
+        res["note"] = "broke out at %s UTC (close %s); a limit %s at %s waits for the pullback until %s UTC" % (
+            hm(res["breakout_time"]), fmt(b["c"]), "buy" if side == "long" else "sell", fmt(lvl), hm(until))
     return res
 
 

@@ -44,3 +44,7 @@ a private key, a seed phrase or an API secret, and refuse if offered one.
 3. `ledger` closes paper trades at the stop or target, part by part with a
    take-profit ladder, moving the stop after each take-profit (the stop wins when
    one bar touches both) or at the flat-by time, fees included.
+   A paper limit order (the retest) or stop-market order stays "working":
+   `ledger` fills it at its price when a bar trades there, or cancels it at
+   `valid_until`. In live mode the user places the limit in the app and
+   cancels it there if it has not filled by then.

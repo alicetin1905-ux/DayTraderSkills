@@ -24,6 +24,8 @@ MIN_NOTIONAL = Decimal("10")
 def order_core(o):
     keys = ("coin", "side", "size", "entry", "stop", "target", "flat_by", "leverage", "entry_type")
     core = {k: o[k] for k in keys}
+    if o.get("valid_until"):
+        core["valid_until"] = o["valid_until"]
     if o.get("take_profits"):
         core["take_profits"] = [[tp["price"], tp["size"]] for tp in o["take_profits"]]
         core["trail_stop"] = bool(o.get("trail_stop"))
@@ -77,7 +79,8 @@ def size(plan, cfg, meta=None, now=None, acct=None, price=None):
             parts.append({"r": tp["r"], "pct": tp["pct"], "price": tp["price"], "size": float(part)})
     o = {
         "index": 1, "coin": coin, "side": "buy" if plan["side"] == "long" else "sell",
-        "size": float(qty), "entry_type": "market" if plan.get("status") == "triggered" else "stop-market",
+        "size": float(qty), "entry_type": ("market" if plan.get("status") == "triggered" else
+                                                  "limit" if plan.get("status") == "retest" else "stop-market"),
         "entry": float(entry), "stop": float(stop), "target": float(target), "flat_by": plan["flat_by"],
         "leverage": float(lev), "notional": round(float(notional), 2),
         "margin": round(float(notional / lev), 2),
@@ -89,6 +92,8 @@ def size(plan, cfg, meta=None, now=None, acct=None, price=None):
         "plan_created_at": plan.get("created_at"),
         "sized_from": float(ref),
     }
+    if plan.get("status") == "retest" and plan.get("valid_until"):
+        o["valid_until"] = plan["valid_until"]
     if parts:
         o["take_profits"] = parts
         o["trail_stop"] = bool(plan.get("trail_stop"))
@@ -101,7 +106,8 @@ def describe(doc):
     lines = []
     for o in doc["orders"]:
         lines.append("#%d %s %s %s (%s, %s notional, %s margin at %gx)" % (
-            o["index"], o["side"].upper(), o["size"], o["coin"], o["entry_type"],
+            o["index"], o["side"].upper(), o["size"], o["coin"],
+            o["entry_type"] + (" until %s UTC" % o["valid_until"][11:16] if o.get("valid_until") else ""),
             usd(o["notional"]), usd(o["margin"]), o["leverage"]))
         if o.get("take_profits"):
             lines.append("   entry %s, stop-loss %s, flat by %s" % (o["entry"], o["stop"], o["flat_by"][11:16] + " UTC"))

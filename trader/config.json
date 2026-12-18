@@ -1,5 +1,5 @@
 {
-  "_comment": "Change anything; trader/config.json wins. Times are UTC. Money is USDT. Each coin trades its own balance. risk_pct of that balance (start + realized P&L) sets the size; the margin follows (position / leverage), at most margin_pct of the balance. take_profits [[R, % of the position], ...] closes parts; trail_stop moves the stop to the entry after TP1, to TP1 after TP2. [] = one target (default_target).",
+  "_comment": "Change anything; trader/config.json wins. Times are UTC. Money is USDT. Each coin trades its own balance. risk_pct of that balance (start + realized P&L) sets the size; the margin follows (position / leverage), at most margin_pct of the balance. take_profits [[R, % of the position], ...] closes parts; trail_stop moves the stop to the entry after TP1, to TP1 after TP2. [] = one target (default_target). entry_mode retest: after a breakout, a limit order at the level (the range high) waits retest_bars bars for the pullback; no pullback, no trade.",
   "coins": [
     "BTC",
     "ETH",
@@ -33,6 +33,8 @@
   "paper": true,
   "seed": 19,
   "replays": 10000,
+  "entry_mode": "retest",
+  "retest_bars": 12,
   "take_profits": [
     [
       1.5,

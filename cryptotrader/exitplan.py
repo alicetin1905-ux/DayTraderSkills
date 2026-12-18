@@ -167,13 +167,20 @@ def build(entry_doc, cfg, stop=None, target=None, meta=None, atr_value=None, now
         "atr": atr_value, "status": entry_doc.get("status", "triggered"),
         "created_at": iso(now) if now else None, "source": entry_doc.get("source"),
     })
+    if entry_doc.get("entry_mode") == "retest":
+        plan.update({k: entry_doc.get(k) for k in ("entry_mode", "breakout_time", "breakout_close", "valid_until",
+                                                    "fill_bar")})
     return plan
 
 
 def describe(p):
     side = "Buy (long)" if p["side"] == "long" else "Sell (short)"
+    how = ""
+    if p.get("entry_mode") == "retest":
+        how = (" (limit on the retest, valid until %s)" % stamp(parse_time(p["valid_until"]))
+               if p.get("status") == "retest" else " (filled on the retest)")
     lines = [
-        "%s %s at %s" % (side, p["coin"], p["entry"]),
+        "%s %s at %s%s" % (side, p["coin"], p["entry"], how),
         "  stop    %s  (%s: %.3f %% away, %s per coin at risk)" % (
             p["stop"], p["stop_rule"], p["risk_pct"], round(p["risk_per_coin"], 6)),
     ]

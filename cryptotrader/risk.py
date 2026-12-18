@@ -11,6 +11,7 @@ BLOCK (the order does not get a ticket):
   trades      max_trades_per_day already taken in this coin this session
   window      past the entry window or the flat-by time
   chasing     the price already ran more than stale_pct % past the entry, or is past the stop
+              (a limit order on a retest only checks the stop: it waits for the price to come back)
   leverage    above max_leverage, or above what Hyperliquid allows for the coin
   size        position over margin_pct % x leverage, margin over the coin's free balance, under $10
   short       a sell that opens a short while allow_short is false
@@ -47,7 +48,7 @@ def check_order(o, cfg, now, price, meta_row, stats, acct):
         o["stop"], o["target"], "on the right sides" if good else "on the wrong side of the entry"))
 
     ref = entry
-    if price is not None:
+    if price is not None and o.get("entry_type") != "limit":     # a limit fills at its price or better
         p = D(price)
         ref = max(entry, p) if long_ else min(entry, p)
     loss = (abs(ref - stop) + fee * (ref + stop)) * size
@@ -82,9 +83,11 @@ def check_order(o, cfg, now, price, meta_row, stats, acct):
     open_, end = session_of(now, cfg["session_open"])
     deadline = min(end, open_ + datetime.timedelta(hours=float(cfg["entry_window_hours"])))
     flat = parse_time(o["flat_by"])
-    in_window = now < deadline and now < flat
-    add("window", in_window, "now %s UTC; entries until %s UTC, flat by %s UTC" % (
-        now.strftime("%H:%M"), deadline.strftime("%H:%M"), flat.strftime("%H:%M")))
+    valid = parse_time(o["valid_until"]) if o.get("valid_until") else None
+    in_window = now < deadline and now < flat and (valid is None or now < valid)
+    add("window", in_window, "now %s UTC; entries until %s UTC%s, flat by %s UTC" % (
+        now.strftime("%H:%M"), deadline.strftime("%H:%M"),
+        ", this limit order until %s UTC" % valid.strftime("%H:%M") if valid else "", flat.strftime("%H:%M")))
 
     if price is None:
         add("chasing", False, "no fresh price for %s: can't check how far it has run" % coin)
@@ -92,9 +95,14 @@ def check_order(o, cfg, now, price, meta_row, stats, acct):
         p = D(price)
         past_stop = sign * (p - stop) <= 0
         run = sign * (p - entry) / entry * 100
-        add("chasing", not past_stop and run <= D(str(cfg["stale_pct"])),
-            "price now %s is past the stop" % price if past_stop else
-            "price now %s is %+.2f %% from the entry (limit %s %%)" % (price, run, cfg["stale_pct"]))
+        if o.get("entry_type") == "limit":      # a pullback order: waiting above the level is the point
+            add("chasing", not past_stop, "price now %s is past the stop" % price if past_stop else
+                "limit order at %s; the price now %s is %+.2f %% from it and has to come back" % (
+                    o["entry"], price, run))
+        else:
+            add("chasing", not past_stop and run <= D(str(cfg["stale_pct"])),
+                "price now %s is past the stop" % price if past_stop else
+                "price now %s is %+.2f %% from the entry (limit %s %%)" % (price, run, cfg["stale_pct"]))
 
     lev = D(o["leverage"])
     max_coin = (meta_row or {}).get("maxLeverage") or 1000

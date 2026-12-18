@@ -125,6 +125,73 @@ class Rules(unittest.TestCase):
         self.assertTrue(40 < mixed[-1] < 60)
 
 
+class Retest(unittest.TestCase):
+    """entry_mode retest: after the breakout a limit at the range high waits for the pullback."""
+    # range 00:00-00:15: high 101; 00:15 closes 101.5 (breakout); later bars come back or not
+    def bars(self, back):
+        closes = [100.5, 100.8, 100.6, 101.5, 101.8, 101.4 if back else 102.0, 101.6, 101.9]
+        lows = [100.0, 100.4, 100.3, 100.9, 101.3, 100.95 if back else 101.6, 101.3, 101.5]
+        highs = [100.9, 101.0, 100.9, 101.6, 102.0, 101.9, 101.9, 102.1]
+        return bars_from("2026-12-18 00:00", closes, highs, lows)
+
+    def ev(self, bars, now, **kw):
+        c = cfg(entry_mode="retest", **kw)
+        return setups.evaluate(bars, T(now), T("2026-12-18 00:00"), T("2026-12-19 00:00"), c, "orb", "long")
+
+    def test_fills_on_the_pullback(self):
+        r = self.ev(self.bars(True), "2026-12-18 00:40")
+        self.assertEqual((r["status"], r["entry"], r["trigger_bar"]["t"]), ("triggered", 101.0, ts(T("2026-12-18 00:25"))))
+        self.assertEqual(r["breakout_close"], 101.5)
+
+    def test_waits_then_expires(self):
+        r = self.ev(self.bars(False), "2026-12-18 00:40")
+        self.assertEqual((r["status"], r["entry"]), ("retest", 101.0))
+        self.assertEqual(r["retest_until"], T("2026-12-18 01:20"))       # 12 bars after the breakout close
+        r = self.ev(self.bars(False), "2026-12-18 00:40", retest_bars=3)
+        self.assertEqual(r["status"], "expired")
+        self.assertIn("never came back", r["note"])
+
+    def test_breakout_mode_is_unchanged(self):
+        r = setups.evaluate(self.bars(True), T("2026-12-18 00:40"), T("2026-12-18 00:00"), T("2026-12-19 00:00"),
+                            cfg(), "orb", "long")
+        self.assertEqual((r["status"], r["entry"]), ("triggered", 101.5))
+
+    def trade(self, **kw):
+        t = {"id": "T1", "mode": "paper", "status": "working", "entry_type": "limit", "coin": "BTC", "side": "buy",
+             "size": 1.0, "entry": 101.0, "fill": None, "stop": 100.5, "target": 102.0,
+             "flat_by": "2026-12-18T23:55:00Z", "valid_until": "2026-12-18T01:00:00Z",
+             "loss_at_stop": 0.5, "margin": 20.0, "opened_at": "2026-12-18T00:16:00Z"}
+        t.update(kw)
+        return t
+
+    def test_paper_limit_fills_then_walks(self):
+        led = {"trades": [self.trade()]}
+        b = self.bars(True)
+        ev = ledger.mark(led, lambda c, s: b, T("2026-12-18 00:32"), 0)
+        t = led["trades"][0]
+        self.assertEqual([f["kind"] for _, f in ev], ["filled"])
+        self.assertEqual((t["status"], t["fill"], t["opened_at"]), ("open", 101.0, "2026-12-18T00:30:00Z"))
+        self.assertEqual(ledger.session_stats(led, T("2026-12-18"), T("2026-12-19"))["open_coins"], ["BTC"])
+        ev = ledger.mark(led, lambda c, s: b, T("2026-12-18 00:40"), 0)   # 00:35 bar reaches 102.1
+        self.assertEqual([f["kind"] for _, f in ev], ["target"])
+        self.assertEqual((t["status"], t["exit_reason"], t["pnl"]), ("closed", "target", 1.0))
+
+    def test_stop_in_the_fill_bar(self):
+        b = self.bars(True)
+        b[5]["l"] = 100.4                                    # the retest bar also falls through the stop
+        led = {"trades": [self.trade()]}
+        ledger.mark(led, lambda c, s: b, T("2026-12-18 00:40"), 0)
+        t = led["trades"][0]
+        self.assertEqual((t["status"], t["exit_reason"], t["pnl"]), ("closed", "stop", -0.5))
+
+    def test_paper_limit_cancelled(self):
+        led = {"trades": [self.trade(valid_until="2026-12-18T00:30:00Z")]}
+        ev = ledger.mark(led, lambda c, s: self.bars(False), T("2026-12-18 00:40"), 0)
+        self.assertEqual([f["kind"] for _, f in ev], ["cancelled"])
+        self.assertEqual(led["trades"][0]["status"], "cancelled")
+        self.assertEqual(ledger.session_stats(led, T("2026-12-18"), T("2026-12-19"))["trades"], 0)
+
+
 class Plan(unittest.TestCase):
     def test_or_mid_and_r(self):
         p = exitplan.compute("BTC", "long", 45365, ("or-mid", None), ("r", Decimal(2)), 4.5,
@@ -501,6 +568,29 @@ class Flow(unittest.TestCase):
         rc, txt = self.run_cli("ledger", now="2026-12-18 03:00")
         self.assertIn("CLOSED T1 BTC by stop at 45071.0: -$26.68", txt)
 
+    def test_retest_flow(self):
+        with open(os.path.join(self.dir, "config.json"), "w") as fh:
+            json.dump({"leverage": 5, "max_leverage": 5, "entry_mode": "retest"}, fh)
+        rc, txt = self.run_cli("entry", "check", "BTC", "--write")
+        self.assertIn("TRIGGERED long at 45,340.0 on the retest, 00:25 UTC", txt)
+        rc, txt = self.run_cli("exit", "plan", "--write")
+        self.assertIn("at 45340.0 (filled on the retest)", txt)
+        rc, txt = self.run_cli("tm", "run", "--json")
+        h = json.loads(txt)["history"]
+        self.assertEqual((h["fired"], h["no_retest"]), (10, 3))
+        # a breakout still waiting for its retest: a paper limit order that is cancelled unfilled
+        rc, txt = self.run_cli("entry", "check", "BTC", "--write", now="2026-12-11 00:47")
+        self.assertIn("RETEST", txt)
+        self.run_cli("exit", "plan", "--write", now="2026-12-11 00:47")
+        self.run_cli("size", "--write", now="2026-12-11 00:47")
+        self.assertEqual(self.read("orders.json")["orders"][0]["entry_type"], "limit")
+        rc, txt = self.run_cli("risk", now="2026-12-11 00:47")
+        self.assertIn("#1 BTC: PASS", txt)
+        rc, txt = self.run_cli("ticket", "confirm", "1", "--reply", "yes", now="2026-12-11 00:47")
+        self.assertIn("PAPER order T1: BUY LIMIT", txt)
+        rc, txt = self.run_cli("ledger", now="2026-12-11 02:00")
+        self.assertIn("CANCELLED T1 BTC: the limit at 46995.0 never filled.", txt)
+
     def test_scan_and_errors(self):
         rc, txt = self.run_cli("scan", "--write", now="2026-12-18 13:00")
         self.assertEqual(rc, 0, txt)
@@ -565,6 +655,21 @@ class Dashboard(unittest.TestCase):
         self.assertIn("TP3", page)
         self.assertIn("na TP1 naar 45,365.0 (entry), na TP2 naar 45,806.0 (TP1)", page)
         self.assertIn("Stop vóór TP1", page)
+
+    def test_retest_on_the_coin_page(self):
+        from cryptotrader import dashboard, data as cdata
+        bars = cdata.get_bars("BTC", "5m", T("2026-12-01"), T("2026-12-18 13:00"), "hyperliquid", FIX)
+        c = cfg(entry_mode="retest", take_profits=[[1.5, 35], [2.5, 25], [3.5, 40]])
+        r = dashboard.coin_report("BTC", bars, T("2026-12-18 13:00"), c, replays=500)
+        self.assertEqual((r["mode"], r["plan"]["entry"]), ("triggered", 45340.0))
+        texts = [m["text"] for m in dashboard.chart_data(r)["markers"]]
+        self.assertIn("uitbraak", texts)
+        self.assertIn("retest long", texts)
+        page = dashboard.coin_page(r, {"context": {}, "news": [], "news_errors": []})
+        self.assertIn("3 keer uitgebroken zonder retest", page)
+        r = dashboard.coin_report("BTC", bars, T("2026-12-11 00:47"), c, replays=500)
+        self.assertEqual(r["mode"], "retest")
+        self.assertIn("wacht op de retest", dashboard.status_pill(r))
 
     def test_pending_breakout_is_planned_at_the_range_edge(self):
         from cryptotrader import dashboard

@@ -109,6 +109,16 @@ class Walk(object):
             self.left, self.done, self.how = 0.0, True, "target"
         return out
 
+    def fill_bar(self, hi, lo):
+        """The bar a limit order filled in: only the stop counts there, because we can't
+        tell whether the price went to a take-profit after the fill or before it."""
+        if (lo <= self.stop) if self.long else (hi >= self.stop):
+            frac = self.left
+            self._book(self.stop, frac)
+            self.left, self.done, self.how = 0.0, True, "stop"
+            return [("stop", self.stop, frac)]
+        return []
+
     def close(self, px):
         """Close what is left at px (the flat-by time)."""
         if self.done:

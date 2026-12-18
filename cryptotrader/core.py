@@ -51,6 +51,8 @@ DEFAULT_CONFIG = {
     "paper": True,
     "seed": 19,
     "replays": 10000,
+    "entry_mode": "breakout",         # breakout: enter on the close that breaks out; retest: wait for a pullback
+    "retest_bars": 12,                # retest: the pullback to the level must come within this many bars
     "take_profits": [],               # e.g. [[1.5, 35], [2.5, 25], [3.5, 40]]: [R, % of the position]; [] = one target
     "trail_stop": True,               # with take_profits: TP1 moves the stop to the entry, TP2 to TP1, ...
     "default_target": "1R",           # target rule when none is given (plans and the dashboard)

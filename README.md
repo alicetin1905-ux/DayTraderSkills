@@ -92,6 +92,8 @@ Al aangemaakt voor BTC, ETH, SOL en HYPE. Pas aan wat je wilt:
 | `leverage` / `max_leverage` | 5 / 5 | jouw instelling (standaard 1 / 1). Leverage vergroot verlies net zo hard als winst, en geeft een liquidatieprijs |
 | `allow_short` | false | perps kunnen shorten; zet op true om ook short-setups te zien |
 | `fee_bps` | 4.5 | taker fee per kant (Hyperliquid basistarief 0,045 %) |
+| `entry_mode` | `"retest"` | `"breakout"` = instappen op de slotkoers van de uitbraak-candle. `"retest"` = na de uitbraak een limit-order op het uitbraakniveau (de OR-high) die wacht op een pullback; komt de prijs niet terug, dan geen trade |
+| `retest_bars` | 12 | hoeveel candles (12 = 1 uur) de retest-order blijft staan |
 | `take_profits` | `[[1.5,35],[2.5,25],[3.5,40]]` | gedeeltelijke take-profits: [R, % van de positie]. Leeg (`[]`) = één target |
 | `trail_stop` | true | na TP1 gaat de stop naar de entry (break-even), na TP2 naar TP1 |
 | `default_target` | `"1R"` | target als `take_profits` leeg is, bv. `"1.5R"` of `"2R"` |

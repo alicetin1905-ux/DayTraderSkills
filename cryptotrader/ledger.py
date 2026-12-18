@@ -11,7 +11,7 @@ from .core import D, INTERVALS, from_ts, iso, parse_time, read_json, ts, usd, wr
 from .ladder import Walk
 
 NAME = "ledger.json"
-OPEN = ("open", "pending-fill")
+OPEN = ("open", "pending-fill", "working")      # working = a paper limit / stop order not filled yet
 
 
 def load():
@@ -35,7 +35,7 @@ def session_stats(doc, open_, end, coin=None):
     With a coin: that coin's trades only (each coin has its own balance and limits)."""
     a, b = ts(open_), ts(end)
     doc = {"trades": [t for t in doc["trades"] if coin is None or t["coin"] == coin]}
-    today = [t for t in doc["trades"] if a <= ts(parse_time(t["opened_at"])) < b]
+    today = [t for t in doc["trades"] if a <= ts(parse_time(t["opened_at"])) < b and t["status"] != "cancelled"]
     realized = sum(t.get("pnl", 0.0) for t in today)
     live = [t for t in doc["trades"] if t["status"] in OPEN]
     open_risk = sum(max(0.0, t.get("loss_at_stop", 0.0)) for t in live)
@@ -50,11 +50,45 @@ def size_left(t):
     return float(D(str(t["size"])) - sum(D(str(f["size"])) for f in t.get("fills", [])))
 
 
+def fill_working(t, bars_for, now, step):
+    """A paper limit order fills when a bar trades back to its price (a stop-market order when a
+    bar trades through it), at that price, before valid_until; otherwise it is cancelled."""
+    placed = ts(parse_time(t["opened_at"]))
+    flat = ts(parse_time(t["flat_by"]))
+    until = min(ts(parse_time(t["valid_until"])), flat) if t.get("valid_until") else flat
+    long_ = t["side"] == "buy"
+    start = (placed + step - 1) // step * step
+    e = t["entry"]
+    for b in bars_for(t["coin"], from_ts(start)):
+        if b["t"] < start or b["t"] + step > ts(now):
+            continue
+        if b["t"] + step > until:
+            break
+        if t.get("entry_type") == "limit":
+            hit = b["l"] <= e if long_ else b["h"] >= e
+        else:
+            hit = b["h"] >= e if long_ else b["l"] <= e
+        if hit:
+            when = from_ts(b["t"] + step)
+            t.update(status="open", fill=e, placed_at=t["opened_at"], opened_at=iso(when),
+                     fill_bar={"h": b["h"], "l": b["l"]})
+            return [(t, {"kind": "filled", "price": e, "size": t["size"], "at": iso(when), "pnl": 0.0})]
+    if ts(now) >= until:
+        when = from_ts(until)
+        t.update(status="cancelled", exit_reason="not filled", closed_at=iso(when), loss_at_stop=0.0, margin=0.0,
+                 pnl=0.0)
+        return [(t, {"kind": "cancelled", "price": e, "size": 0.0, "at": iso(when), "pnl": 0.0})]
+    return []
+
+
 def mark(doc, bars_for, now, fee_bps, interval="5m"):
     """Walk every open paper trade from its fill to now. Returns the new fills:
     [(trade, fill)]; a trade whose last part closed has status "closed"."""
     step = INTERVALS[interval]
     events = []
+    for t in doc["trades"]:
+        if t["status"] == "working" and t.get("mode") == "paper":
+            events += fill_working(t, bars_for, now, step)
     for t in doc["trades"]:
         if t["status"] != "open" or t.get("mode") != "paper":
             continue
@@ -63,11 +97,15 @@ def mark(doc, bars_for, now, fee_bps, interval="5m"):
         tps = t.get("take_profits") or []
         levels = [(tp["price"], tp["size"] / t["size"]) for tp in tps] or [(t["target"], 1.0)]
         w = Walk(t["side"], t["fill"], t.get("stop_initial", t["stop"]), levels, bool(t.get("trail_stop")))
+        fills = []
+        if t.get("fill_bar"):           # a limit / stop order: the stop counts in the bar it filled in
+            fills += [(k, p, parse_time(t["opened_at"])) for k, p, _ in w.fill_bar(t["fill_bar"]["h"], t["fill_bar"]["l"])]
         # bars that START at or after the fill: the bar we filled in is not replayed
         start = (opened + step - 1) // step * step
         bars = [b for b in bars_for(t["coin"], from_ts(start)) if b["t"] >= start and b["t"] + step <= ts(now)]
-        fills = []
         for b in bars:
+            if w.done:
+                break
             if b["t"] + step > flat:
                 break
             for kind, px, _ in w.bar(b["h"], b["l"]):
@@ -107,6 +145,15 @@ def mark(doc, bars_for, now, fee_bps, interval="5m"):
 def describe(doc, prices=None, fee_bps=4.5):
     lines = []
     for t in doc["trades"]:
+        if t["status"] == "working":
+            lines.append("WAIT   %s %s %s %s %s at %s [%s] until %s UTC, stop %s" % (
+                t["id"], t["side"].upper(), t.get("entry_type", "limit").upper(), t["size"], t["coin"], t["entry"],
+                t["mode"], (t.get("valid_until") or t["flat_by"])[11:16], t["stop"]))
+            continue
+        if t["status"] == "cancelled":
+            lines.append("NOFILL %s %s %s %s at %s [%s]: the price never came back, cancelled at %s" % (
+                t["id"], t["side"].upper(), t["size"], t["coin"], t["entry"], t["mode"], (t.get("closed_at") or "")[11:16]))
+            continue
         head = "%s %s %s %s @ %s" % (t["id"], t["side"].upper(), t["size"], t["coin"], t["fill"])
         if t["status"] in OPEN:
             extra = ""
