@@ -183,7 +183,7 @@ def replay_history(bars, sessions, plan, cfg, step):
         R = (abs(target - entry) / risk if res == "target" else -1.0 if res == "stop"
              else sign * (last_c - entry) / risk)
         out.append({"date": open_.date().isoformat(), "outcome": res or "neither",
-                    "entry_time": r["entry_time"].strftime("%H:%M"), "entry": entry,
+                    "entry_time": r["entry_time"].strftime("%H:%M"), "entry_at": iso(r["entry_time"]), "entry": entry,
                     "R": round(R, 3)})
     return out
 

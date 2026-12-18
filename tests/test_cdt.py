@@ -385,7 +385,7 @@ class Dashboard(unittest.TestCase):
                              ["BTC.html", "ETH.html", "HYPE.html", "SOL.html", "data.json", "index.html"])
             with open(os.path.join(out, "BTC.html"), encoding="utf-8") as fh:
                 page = fh.read()
-            self.assertIn("ORB long: stop geraakt 02:10 UTC (03:10 NL)", page)
+            self.assertIn("ORB long: stop geraakt 03:10", page)
             self.assertIn("44,802.0 – 45,340.0", page)
             self.assertIn("<svg", page)
             with open(os.path.join(out, "data.json")) as fh:
@@ -408,6 +408,14 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(r["mode"], "pending")
         self.assertEqual(r["plan"]["entry"], 101.1)
         self.assertIn("Time Machine needs", r["tm_error"])
+
+    def test_dutch_local_time(self):
+        from cryptotrader import dashboard
+        self.assertEqual(dashboard.lt(T("2026-12-18 14:50")), "15:50")            # winter: UTC+1
+        self.assertEqual(dashboard.lt(T("2026-07-01 14:50")), "16:50")            # summer: UTC+2
+        self.assertEqual(dashboard.tz_label(T("2026-03-29 00:59")), "UTC+1")      # clocks go forward at 01:00 UTC
+        self.assertEqual(dashboard.tz_label(T("2026-03-29 01:00")), "UTC+2")
+        self.assertEqual(dashboard.tz_label(T("2026-10-25 01:00")), "UTC+1")
 
     def test_news_links_are_escaped(self):
         from cryptotrader import dashboard

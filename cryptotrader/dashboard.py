@@ -18,7 +18,7 @@ import json
 import os
 
 from . import data, exitplan, news, scanner, setups, timemachine
-from .core import (DAY, TraderError, from_ts, iso, parse_time, session_label, session_of, ts)
+from .core import (DAY, TraderError, from_ts, iso, parse_time, session_of, ts)
 
 STEP = 300
 CHART_BEFORE = datetime.timedelta(hours=6)
@@ -132,10 +132,9 @@ def sgn(x, d=2):
     return "–" if x is None else ("%+." + str(d) + "f %%") % x
 
 
-def utc_nl(dt):
-    """'14:50 UTC (15:50 NL)': Amsterdam is UTC+1 in winter, +2 in summer (EU rules)."""
-    if dt is None:
-        return "–"
+def nl_offset(dt):
+    """Hours Amsterdam is ahead of UTC: +1 in winter, +2 from the last Sunday of March
+    to the last Sunday of October, 01:00 UTC (EU rules)."""
     y = dt.year
 
     def last_sunday(m):
@@ -143,8 +142,24 @@ def utc_nl(dt):
         return d - datetime.timedelta(days=(d.weekday() + 1) % 7)
     start = datetime.datetime.combine(last_sunday(3), datetime.time(1), dt.tzinfo)
     stop = datetime.datetime.combine(last_sunday(10), datetime.time(1), dt.tzinfo)
-    off = 2 if start <= dt < stop else 1
-    return "%s UTC (%s NL)" % (dt.strftime("%H:%M"), (dt + datetime.timedelta(hours=off)).strftime("%H:%M"))
+    return 2 if start <= dt < stop else 1
+
+
+def local(dt):
+    return dt + datetime.timedelta(hours=nl_offset(dt))
+
+
+def lt(dt):
+    """A time as the dashboard shows it: Dutch local time, '15:50'."""
+    return "–" if dt is None else local(dt).strftime("%H:%M")
+
+
+def lt_day(dt):
+    return "–" if dt is None else local(dt).strftime("%d-%m %H:%M")
+
+
+def tz_label(dt):
+    return "UTC+%d" % nl_offset(dt)
 
 
 CSS = """
@@ -184,12 +199,12 @@ def page(title, nav_on, coins, body, now, refresh, session_txt):
     return """<!DOCTYPE html><html lang="nl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">%s<title>%s</title><style>%s</style></head><body>
 <header><span class="brand">Crypto Day Trader</span><nav>%s</nav>
-<span class="meta">Bijgewerkt %s · sessie vanaf %s</span></header>
+<span class="meta">Bijgewerkt %s · sessie vanaf %s · tijden in NL-tijd (%s)</span></header>
 <main>%s</main>
 <footer>Data: Hyperliquid (gratis publieke API), nieuws: RSS. Alleen gesloten 5-minuten-candles tellen.
 De Time Machine is een simulatie op basis van de eigen recente candles van de coin, geen voorspelling.
 Geen financieel advies: de meeste daytraders verliezen geld.</footer></body></html>""" % (
-        meta_refresh, esc(title), CSS, "".join(links), esc(utc_nl(now) + " " + now.strftime("%d-%m")), esc(session_txt), body)
+        meta_refresh, esc(title), CSS, "".join(links), esc(lt_day(now)), esc(lt(session_of(now, session_txt)[0])), esc(tz_label(now)), body)
 
 
 def status_pill(rep):
@@ -200,9 +215,9 @@ def status_pill(rep):
         p = rep["plan"]
         what = "%s %s" % (p["setup"].upper(), "long" if p["side"] == "long" else "short")
         if tr["state"] == "target":
-            return '<span class="pill ok">%s: target geraakt %s</span>' % (what, esc(utc_nl(tr["at"])))
+            return '<span class="pill ok">%s: target geraakt %s</span>' % (what, esc(lt(tr["at"])))
         if tr["state"] == "stop":
-            return '<span class="pill bad">%s: stop geraakt %s</span>' % (what, esc(utc_nl(tr["at"])))
+            return '<span class="pill bad">%s: stop geraakt %s</span>' % (what, esc(lt(tr["at"])))
         if tr["state"] == "flat":
             return '<span class="pill">%s: gesloten op flat-by</span>' % what
         cls = "ok" if tr.get("note") == "nog in te stappen" else "wait"
@@ -273,10 +288,10 @@ def candles(bars, lines, marks, open_t, w=1000, h=360):
     out = ['<svg viewBox="0 0 %d %d" role="img">' % (w, h)]
     every = 7200 if n <= 200 else 14400
     for i, b in enumerate(bars):
-        if b["t"] % every == 0:
+        if (b["t"] + nl_offset(from_ts(b["t"])) * 3600) % every == 0:
             out.append('<line x1="%.1f" x2="%.1f" y1="%d" y2="%d" stroke="#1f2430"/>' % (x(i), x(i), padt, h - padb))
             out.append('<text x="%.1f" y="%d" fill="#8b93a7" font-size="11" text-anchor="middle">%s</text>' % (
-                x(i), h - 7, from_ts(b["t"]).strftime("%H:%M")))
+                x(i), h - 7, lt(from_ts(b["t"]))))
     for i, b in enumerate(bars):
         if b["t"] == open_t:
             out.append('<line x1="%.1f" x2="%.1f" y1="%d" y2="%d" stroke="#60a5fa" stroke-dasharray="3 3"/>' % (
@@ -284,7 +299,7 @@ def candles(bars, lines, marks, open_t, w=1000, h=360):
         up = b["c"] >= b["o"]
         col = "#22c55e" if up else "#ef4444"
         top, bot = y(max(b["o"], b["c"])), y(min(b["o"], b["c"]))
-        tip = "%s UTC  O %s  H %s  L %s  C %s" % (from_ts(b["t"]).strftime("%d-%m %H:%M"),
+        tip = "%s  O %s  H %s  L %s  C %s" % (lt_day(from_ts(b["t"])),
                                                 fp(b["o"]), fp(b["h"]), fp(b["l"]), fp(b["c"]))
         out.append('<g><title>%s</title><line x1="%.1f" x2="%.1f" y1="%.1f" y2="%.1f" stroke="%s"/>'
                    '<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="%s"/></g>' % (
@@ -363,7 +378,7 @@ def news_block(items, coin, errors=(), limit=12):
         title = '<a href="%s" target="_blank" rel="noopener">%s</a>' % (esc(link), esc(it["title"])) if link else esc(it["title"])
         tags = "".join('<span class="pill">#%s</span>' % esc(t) for t in it["tags"])
         lis.append('<li>%s<div class="small mute">%s · %s · %s %s</div></li>' % (
-            title, esc(utc_nl(it["time"])), esc(it["source"]), esc(" ".join(it["coins"])), tags))
+            title, esc(lt(it["time"])), esc(it["source"]), esc(" ".join(it["coins"])), tags))
     err = "".join('<div class="small mute">(feed overgeslagen: %s)</div>' % esc(e) for e in errors)
     return '<div class="card section"><h3>Nieuws%s</h3><ul class="news">%s</ul>%s</div>' % (
         "" if coin is None else " " + esc(coin), "".join(lis), err)
@@ -402,8 +417,8 @@ def coin_page(r, doc):
         esc("$%s M" % "{:,.0f}".format(ctx["volume_24h_usd"] / 1e6) if ctx.get("volume_24h_usd") else "–"),
         esc(row.get("rsi_1h", "–")), esc(row.get("rsi_5m", "–")),
         esc(sgn(row.get("daily_atr_pct")).lstrip("+")), esc(fp(row.get("low_7d"))), esc(fp(row.get("high_7d"))),
-        esc(utc_nl(r["session_open"])), esc(fp(orb.get("or_low"))), esc(fp(orb.get("or_high"))),
-        esc(fp(row.get("session_low"))), esc(fp(row.get("session_high"))), esc(utc_nl(r["deadline"])),
+        esc(lt(r["session_open"])), esc(fp(orb.get("or_low"))), esc(fp(orb.get("or_high"))),
+        esc(fp(row.get("session_low"))), esc(fp(row.get("session_high"))), esc(lt(r["deadline"])),
         esc(fp(row.get("prev_high"))), esc(" / ".join(row["setups"].get(k, "–") for k in ("orb", "bounce", "breakout"))))
     chart = '<div class="card section"><h3>5-minuten-candles (blauwe stippellijn = sessie-open)</h3>%s</div>' % candles(
         cb, lines, marks, ts(r["session_open"]))
@@ -416,15 +431,16 @@ def coin_page(r, doc):
 <tr><td>Reward:risk</td><td>%.2f · %.2f na fees</td></tr><tr><td>Fees</td><td>%.2fR</td></tr>
 <tr><td>Flat by</td><td>%s</td></tr></table></div>""" % (
             esc(title), esc(p["setup"]), esc(p["side"]), esc(fp(p["entry"])),
-            esc(" om " + utc_nl(parse_time(p["entry_time"]))) if r["mode"] == "triggered" else "",
+            esc(" om " + lt(parse_time(p["entry_time"]))) if r["mode"] == "triggered" else "",
             esc(fp(p["stop"])), esc(p["stop_rule"]), p["risk_pct"], esc(fp(p["target"])), esc(p["target_rule"]),
-            p["reward_risk"], p["net_reward_risk"], p["fee_r"], esc(utc_nl(parse_time(p["flat_by"]))))
+            p["reward_risk"], p["net_reward_risk"], p["fee_r"], esc(lt(parse_time(p["flat_by"]))))
     tm_html = ""
     if tm:
         h = tm["history"]
         days = [d for d in h["days"] if d["outcome"] != "no trigger"][-12:]
         dl = "".join("<tr><td>%s</td><td>%s</td><td>%s</td><td class='%s'>%s</td><td>%+.2fR</td></tr>" % (
-            esc(d["date"]), esc(d.get("entry_time", "")), esc(fp(d.get("entry"))),
+            esc(local(parse_time(d["entry_at"])).strftime("%d-%m")), esc(lt(parse_time(d["entry_at"]))),
+            esc(fp(d.get("entry"))),
             "up" if d["outcome"] == "target" else "down" if d["outcome"] == "stop" else "",
             esc({"target": "target", "stop": "stop", "neither": "open tot flat-by"}[d["outcome"]]), d["R"])
             for d in reversed(days))
@@ -456,7 +472,7 @@ def write(doc, outdir, refresh=60):
     os.makedirs(outdir, exist_ok=True)
     cfg, now = doc["cfg"], doc["now"]
     coins = [r["coin"] for r in doc["coins"]]
-    stxt = session_label(cfg["session_open"])
+    stxt = cfg["session_open"]
     pages = {"index.html": page("Crypto Day Trader", "index", coins, overview(doc, stxt), now, refresh, stxt)}
     for r in doc["coins"]:
         pages["%s.html" % r["coin"]] = page("%s · Crypto Day Trader" % r["coin"], r["coin"], coins,
