@@ -8,6 +8,7 @@ BLOCK (the order does not get a ticket):
               plan's entry and the price right now, over risk_pct % of the coin's balance
   reward:risk under min_reward_risk
   daily loss  the coin's realized loss today + its open risk + this order over daily_loss_pct %
+              of the coin's balance at the start of the session
   trades      max_trades_per_day already taken in this coin this session
   window      past the entry window or the flat-by time
   chasing     the price already ran more than stale_pct % past the entry, or is past the stop
@@ -74,9 +75,12 @@ def check_order(o, cfg, now, price, meta_row, stats, acct):
 
     lost = max(0.0, -stats["realized"])
     total = lost + stats["open_risk"] + float(loss)
-    add("daily loss", total <= acct["daily_loss_usd"] + 0.005,
-        "%s today: realized loss $%.2f + open risk $%.2f + this $%.2f = $%.2f vs limit $%.2f (%s %%)" % (
-            coin, lost, stats["open_risk"], loss, total, acct["daily_loss_usd"], cfg["daily_loss_pct"]))
+    # the daily limit is a % of the balance at the start of the session, so today's losses don't shrink it
+    day_start = max(0.0, acct["balance"] - stats["realized"])
+    limit = round(day_start * float(cfg["daily_loss_pct"]) / 100, 2)
+    add("daily loss", total <= limit + 0.005,
+        "%s today: realized loss $%.2f + open risk $%.2f + this $%.2f = $%.2f vs limit $%.2f (%s %% of %.2f at the open)" % (
+            coin, lost, stats["open_risk"], loss, total, limit, cfg["daily_loss_pct"], day_start))
     add("trades", stats["trades"] < int(cfg["max_trades_per_day"]),
         "%d of %d %s trades taken this session" % (stats["trades"], cfg["max_trades_per_day"], coin))
 

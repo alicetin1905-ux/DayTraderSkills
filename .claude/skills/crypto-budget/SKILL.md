@@ -40,7 +40,7 @@ edit that file when they ask:
 | `balances` | 2000 per coin | starting USDT per coin; each coin trades its own pot |
 | `risk_pct` | 2.5 | max loss at the stop, fees included, % of the coin's balance |
 | `margin_pct` | 100 | ceiling on the margin, % of the coin's balance; the risk sets the size and the margin follows (position / leverage) |
-| `daily_loss_pct` | 7.5 | per coin: no new trades once the day's losses + open risk reach it |
+| `daily_loss_pct` | 7.5 | per coin: no new trades once the day's losses + open risk reach this % of the balance at the session open |
 | `max_trades_per_day` | 3 | per coin, per session |
 | `leverage` / `max_leverage` | 1 / 1 | 1 = no leverage; raise both to use it (user config: 5 / 5) |
 | `fee_bps` | 4.5 | taker fee per side |

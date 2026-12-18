@@ -322,6 +322,14 @@ class SizeRisk(unittest.TestCase):
         self.assertIn("trades", self.failed(self.verdict(led={"trades": [led_trade()] * 3})))
         self.assertIn("daily loss", self.failed(self.verdict(led={"trades": [led_trade(pnl=-140.0)]})))
         self.assertIn("duplicate", self.failed(self.verdict(led={"trades": [led_trade(status="open")]})))
+        # 10 % of the balance at the open: one full loss of $100 still leaves room for a second trade
+        c = cfg(risk_pct=5.0, daily_loss_pct=10.0, leverage=10, max_leverage=10, margin_pct=100.0)
+
+        def check(led):
+            doc = sizing.size(PLAN, c, acct=accounts.coin_account(c, "BTC", led))   # 5 % of what is left
+            return self.failed(risk.run(doc, c, T("2026-12-18 00:27"), {"BTC": 45365.0}, {}, led)["results"][0])
+        self.assertEqual(check({"trades": [led_trade(pnl=-100.0)]}), [])            # $100 + $95 <= $200
+        self.assertIn("daily loss", check({"trades": [led_trade(pnl=-100.0), led_trade(pnl=-95.0)]}))
         # another coin's trades and losses do not count against BTC
         other = {"trades": [led_trade("ETH")] * 3 + [led_trade("ETH", pnl=-140.0), led_trade("ETH", status="open")]}
         self.assertEqual(self.verdict(led=other)["verdict"], "PASS")

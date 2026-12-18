@@ -87,7 +87,7 @@ Al aangemaakt voor BTC, ETH, SOL en HYPE. Pas aan wat je wilt:
 | `balances` | 2000 per coin | startsaldo in USDT per coin: BTC, ETH, SOL en HYPE hebben elk een eigen pot |
 | `risk_pct` | 2.5 | verlies op de stop per trade (fees inbegrepen), in % van het saldo van die coin: 2,5 % van 2000 = $50. Dit bepaalt de grootte |
 | `margin_pct` | 100 | plafond voor de margin, in % van het saldo van die coin. De margin volgt uit het risico: positie / leverage |
-| `daily_loss_pct` | 7.5 | per coin: geen nieuwe trades meer zodra het verlies van vandaag plus het open risico dit bereikt ($150 bij 2000) |
+| `daily_loss_pct` | 7.5 | per coin: geen nieuwe trades meer zodra het verlies van vandaag plus het open risico dit % van het saldo bij de sessie-open bereikt ($150 bij 2000) |
 | `max_trades_per_day` | 3 | per coin, per sessie |
 | `leverage` / `max_leverage` | 5 / 5 | jouw instelling (standaard 1 / 1). Leverage vergroot verlies net zo hard als winst, en geeft een liquidatieprijs |
 | `allow_short` | false | perps kunnen shorten; zet op true om ook short-setups te zien |
