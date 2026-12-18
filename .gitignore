@@ -1,0 +1,5 @@
+# runtime state written by the skills (your config.json is kept)
+trader/*
+!trader/config.json
+__pycache__/
+*.pyc

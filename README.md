@@ -1,0 +1,147 @@
+# Crypto Day Trader: BTC · ETH · SOL · HYPE
+
+De [Day Trader skill](https://github.com/Jakeschincariol/day-trader-skill) van
+Jake Schincariol, omgebouwd voor crypto. Het origineel is gemaakt voor
+Amerikaanse aandelen (beursuren 9:30–16:00 New York, Yahoo Finance, SEC). Deze
+versie draait 24/7 op de gratis publieke API van **Hyperliquid**, die alle vier
+de coins heeft, ook HYPE. Je hebt geen account, geen API-key en geen installatie
+nodig: alleen Python 3.8+.
+
+Zelfde werkwijze, zelfde vangrails:
+
+```
+scanner -> news -> entry -> exit -> timemachine -> budget -> risk -> broker   (één trade)
+alerts: stop, target, flat-by                                                (terwijl hij open staat)
+```
+
+**Paper trading staat standaard aan, en niets in dit pakket kan een echte order
+plaatsen.** In live-modus krijg je de exacte stappen voor de Hyperliquid-app en
+plaats je de order zelf.
+
+## Gebruik in Claude Code
+
+Open deze map in Claude Code. De skills staan in `.claude/skills/` en zijn
+meteen beschikbaar:
+
+| command | wat het doet |
+| --- | --- |
+| `/crypto-trader BTC` | de hele flow voor één trade, stap voor stap, en pas op het eind jouw "yes" |
+| `/crypto-scanner` | één tabel voor de 4 coins: koers, sessie- en 24u-%, ATR, RSI, 7-daagse range, funding, en welke setups vandaag zijn afgegaan |
+| `/crypto-news` | headlines per coin (Cointelegraph, Decrypt, CoinDesk, Google News), getagd, plus funding, open interest en 24u-beweging |
+| `/crypto-entry` | opening-range breakout, breakout van een level of oversold bounce, alleen op **gesloten** 5-min candles |
+| `/crypto-exit` | stop, target en flat-by-tijd, afgerond zoals Hyperliquid het accepteert, met de fees in R |
+| `/crypto-timemachine` | speelt de rest van de sessie 10.000× af uit de eigen candles van de coin, en draait dezelfde regel op elke vorige dag |
+| `/crypto-budget` | positiegrootte uit je max verlies per trade (inclusief fees), begrensd door je positielimiet |
+| `/crypto-risk` | PASS of BLOCK: max verlies, daglimiet, trades per dag, entry-venster, achter de prijs aanrennen, leverage, shorts, dubbele posities |
+| `/crypto-broker` | het ticket in gewone taal, alleen na jouw expliciete "yes"; paper fills en P&L |
+| `/crypto-alerts` | alerts op stop, target, flat-by of een eigen prijs; elke alert gaat één keer af |
+
+Je kunt het ook gewoon vragen: *"scan crypto"*, *"wat doet HYPE vandaag"*,
+*"is SOL uitgebroken?"*, *"plan een trade op BTC"*.
+
+## Je instellingen: `trader/config.json`
+
+Al aangemaakt voor BTC, ETH, SOL en HYPE. Pas aan wat je wilt:
+
+| sleutel | standaard | betekenis |
+| --- | --- | --- |
+| `session_open` | `"00:00"` | start van de "handelsdag" in UTC (de daily candle). `"ny"` = 9:30 New York (de opening van Wall Street, dan komt er volume in crypto). Of elke `"HH:MM"` in UTC, bv. `"08:00"` voor Londen |
+| `or_minutes` | 15 | lengte van de opening range |
+| `entry_window_hours` | 12 | na hoeveel uur sinds de open er geen nieuwe entries meer komen |
+| `max_hold_hours` | 0 | 0 = vasthouden tot vlak voor de volgende sessie; bv. 4 = maximaal 4 uur in een trade |
+| `account` | 5000 | je handelskapitaal in USD |
+| `max_loss_per_trade` | 50 | maximaal verlies op de stop, inclusief fees |
+| `daily_loss_limit` | 150 | geen nieuwe trades meer zodra het verlies van vandaag plus het open risico dit bereikt |
+| `max_trades_per_day` | 3 | |
+| `max_position_pct` | 50 | maximale positie in % van account × leverage |
+| `leverage` / `max_leverage` | 1 / 1 | 1 = geen leverage. Verhoog alleen als je weet wat liquidatie is |
+| `allow_short` | false | perps kunnen shorten; zet op true om ook short-setups te zien |
+| `fee_bps` | 4.5 | taker fee per kant (Hyperliquid basistarief 0,045 %) |
+| `paper` | true | false = live: je krijgt stappen voor de Hyperliquid-app, je plaatst zelf |
+
+## De commando's zelf
+
+Alles draait vanuit deze map, alleen met de standaardbibliotheek van Python:
+
+```bash
+python3 cdt.py scan                                  # setups voor alle coins
+python3 cdt.py news --hours 12                       # nieuws + funding/OI
+python3 cdt.py entry check BTC --write               # orb: triggered / waiting / expired
+python3 cdt.py entry check SOL --setup breakout --level 58.2
+python3 cdt.py entry watch ETH --every 30            # candle voor candle tot de trigger
+python3 cdt.py exit plan --stop or-mid --target 1.5R --write
+python3 cdt.py tm run --write                        # Time Machine
+python3 cdt.py --source coinbase tm run              # met 60 dagen historie i.p.v. ~17
+python3 cdt.py size --write
+python3 cdt.py risk
+python3 cdt.py ticket show
+python3 cdt.py ticket confirm 1 --reply "yes"        # alleen na jouw eigen yes
+python3 cdt.py ledger                                # posities en P&L
+python3 cdt.py alerts add --from-plan
+python3 cdt.py alerts check
+```
+
+Een moment uit het verleden naspelen: zet `--now "2026-12-18 00:27"` (UTC)
+vóór het commando.
+
+### Voorbeeld met echte data: BTC op 18 december 2026
+
+1. **Scanner**: alle vier de coins braken om 00:20 UTC uit boven hun opening
+   range van 15 minuten.
+2. **Entry**: BTC-range 44.802 tot 45.340. De candle van 00:15 sloot op 45.365,
+   boven de top: *triggered om 00:20 UTC*.
+3. **Exit**: stop op het midden van de range, 45.071 (0,65 %, 294 per BTC).
+   Target 1R: 45.659. Fees zijn 0,14R, dus reward:risk na fees is 0,76. Flat by
+   23:55 UTC.
+4. **Time Machine** (16 vorige sessies, seed 19): target eerst 48,0 %, stop
+   eerst 52,0 %. Om quitte te spelen na fees heb je 56,9 % nodig, dus het
+   oordeel is *Leans toward the stop*. Dezelfde regel op die 16 echte dagen:
+   13 keer afgegaan, 10 keer target, 3 keer stop. Met 60 dagen Coinbase-data:
+   47 keer afgegaan, 23 target, 24 stop. Precies daarom kijk je vóórdat je
+   geld riskeert.
+5. **Budget**: met $5.000 is de positie 0,0551 BTC ($2.500). Die wordt begrensd
+   door de positielimiet van 50 %, niet door het max verlies. Verlies op de
+   stop: $18,44.
+6. **Risk**: om 00:27 PASS. Een paar uur later BLOCK, want de prijs stond
+   inmiddels onder de stop.
+7. **Broker** (paper): na "yes" volgt een fill op 45.209. Om 02:10 werd de
+   stop geraakt: −$9,84 inclusief fees.
+
+## Tests
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+De tests draaien offline, op een echte Hyperliquid-snapshot (5-minuten-candles
+van 1 tot 18 december 2026) en twee echte nieuwsfeeds. Ze reproduceren het
+voorbeeld hierboven.
+
+## Wat er anders is dan het origineel
+
+- **24/7 in plaats van beursuren.** Een sessie duurt 24 uur vanaf
+  `session_open`. Er zijn geen weekenden of feestdagen en er is geen PDT-regel.
+- **Data**: Hyperliquid (perps) in plaats van Yahoo Finance; Coinbase (spot)
+  voor meer historie.
+- **Prijzen en groottes** worden afgerond volgens de regels van Hyperliquid
+  (5 significante cijfers, size-decimalen per coin, minimaal $10).
+- **Fees en funding** tellen mee: fees in R in het plan en in de positiegrootte,
+  funding als waarschuwing bij de risk-check.
+- **Weggelaten**: de Earnings Analyst (SEC) en de Pelosi Tracker (Congress).
+  Die gaan over aandelen.
+- **Broker**: geen Alpaca-koppeling. Paper trading, of stappen voor de
+  Hyperliquid-app die je zelf uitvoert. Er staat nergens een sleutel in, en
+  vraag of deel nooit je private key of seed phrase.
+
+## Kleine lettertjes
+
+**Geen financieel advies.** Dit is software die publieke data leest en rekent.
+De meeste daytraders verliezen geld, ook in crypto, en daar is het 24/7 en vaak
+met leverage. Een stop is een plan, geen garantie: bij een liquidatiecascade
+kan hij veel verder vullen. De Time Machine is een simulatie op basis van de
+laatste weken en geen voorspelling. Hacks, listings, ETF-nieuws en
+macrocijfers kunnen dingen doen die de laatste weken nooit deden. De data is
+gratis en onofficieel; controleer wat ertoe doet in je exchange. Belasting op
+crypto-winst verschilt per land; ook dat is hier geen advies.
+
+MIT. Gebaseerd op de Day Trader skill van [Jake Schincariol](https://opusjake.ai).
