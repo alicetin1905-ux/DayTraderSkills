@@ -20,7 +20,7 @@
     "SOL": 2000.0,
     "HYPE": 2000.0
   },
-  "risk_pct": 2.5,
+  "risk_pct": 5.0,
   "margin_pct": 25.0,
   "daily_loss_pct": 7.5,
   "max_trades_per_day": 3,
