@@ -1,5 +1,5 @@
 {
-  "_comment": "Change anything; trader/config.json wins. Times are UTC. Money is USDT. Each coin trades its own balance; risk_pct, margin_pct and daily_loss_pct are % of that coin's balance (start + realized P&L), so they grow with wins and shrink with losses.",
+  "_comment": "Change anything; trader/config.json wins. Times are UTC. Money is USDT. Each coin trades its own balance. risk_pct of that balance (start + realized P&L) sets the size; the margin follows (position / leverage), at most margin_pct of the balance. take_profits [[R, % of the position], ...] closes parts; trail_stop moves the stop to the entry after TP1, to TP1 after TP2. [] = one target (default_target).",
   "coins": [
     "BTC",
     "ETH",
@@ -21,7 +21,7 @@
     "HYPE": 2000.0
   },
   "risk_pct": 2.5,
-  "margin_pct": 25.0,
+  "margin_pct": 100.0,
   "daily_loss_pct": 7.5,
   "max_trades_per_day": 3,
   "leverage": 5,
@@ -33,5 +33,20 @@
   "paper": true,
   "seed": 19,
   "replays": 10000,
+  "take_profits": [
+    [
+      1.5,
+      35
+    ],
+    [
+      2.5,
+      25
+    ],
+    [
+      3.5,
+      40
+    ]
+  ],
+  "trail_stop": true,
   "default_target": "1R"
 }

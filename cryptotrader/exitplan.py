@@ -7,6 +7,9 @@ Stop rules (long; a short mirrors them):
   pct:X      X % below the entry
   price:X    a price you give
 Target rules: NR (1R, 1.5R, 2R: N times the risk), pct:X, price:X.  Default 1R.
+Take-profit ladder: config "take_profits" ([[1.5, 35], [2.5, 25], [3.5, 40]])
+replaces the one target with partial closes; a --target given by hand wins.
+See ladder.py for the trailing stop.
 
 Prices are rounded the way Hyperliquid accepts them (5 significant figures).
 Fees: the taker fee (config fee_bps, per side) on the way in and the way out
@@ -14,6 +17,7 @@ is shown in dollars per coin and in R, because on a tight stop it is not small.
 """
 from decimal import Decimal
 
+from . import ladder
 from .core import (D, TraderError, flat_by_of, iso, parse_time, round_px, stamp)
 
 MIN_RISK_PCT = Decimal("0.05")     # a stop closer than 0.05 % of the price is inside the noise
@@ -112,15 +116,44 @@ def compute(coin, side, entry, stop_rule, target_rule, fee_bps, meta=None,
     }
 
 
+def add_ladder(plan, levels, trail, min_rr, meta=None):
+    """Partial take-profits: prices per level, and reward:risk as the weighted average
+    when every level fills (fees included in the net figure)."""
+    coin, side = plan["coin"], plan["side"]
+    entry, stop = D(plan["entry"]), D(plan["stop"])
+    risk = abs(entry - stop)
+    fee = D(plan["fee_bps"]) / 10000
+    tps, rr, net = [], D(0), D(0)
+    for r, pct in levels:
+        px = round_px(target_price(("r", D(str(r))), entry, stop, side), coin, meta)
+        w = D(str(pct)) / 100
+        rr += w * abs(px - entry) / risk
+        net += w * (abs(px - entry) - fee * (entry + px))
+        tps.append({"r": r, "pct": pct, "price": float(px)})
+    net_rr = net / (risk + D(str(plan["fee_per_coin_at_stop"])))
+    plan.update(take_profits=tps, trail_stop=trail, target=tps[-1]["price"],
+                reward_risk=round(float(rr), 3), net_reward_risk=round(float(net_rr), 3))
+    plan["warnings"] = [w for w in plan["warnings"] if not w.startswith("reward:risk")]
+    if float(rr) < float(min_rr):
+        plan["warnings"].append("reward:risk %.2f (all take-profits) is under your minimum %.2f" % (rr, min_rr))
+    return plan
+
+
 def build(entry_doc, cfg, stop=None, target=None, meta=None, atr_value=None, now=None):
     """entry_doc: what /crypto-entry wrote (or the same fields from flags)."""
     side = entry_doc.get("side") or "long"
     setup = entry_doc.get("setup", "orb")
     stop = stop or ("or-mid" if setup == "orb" and entry_doc.get("or_high") is not None else "atr")
+    levels = [] if target else ladder.config_levels(cfg)
+    if levels:
+        target = "%gR" % levels[-1][0]
     target = target or cfg.get("default_target") or "1R"
     srule, trule = parse_rule(stop, "stop"), parse_rule(target, "target")
     plan = compute(entry_doc["coin"], side, entry_doc["entry"], srule, trule, cfg["fee_bps"], meta,
                    entry_doc.get("or_high"), entry_doc.get("or_low"), atr_value, cfg["min_reward_risk"])
+    if levels:
+        add_ladder(plan, levels, bool(cfg.get("trail_stop", True)), cfg["min_reward_risk"], meta)
+        target = "ladder " + ladder.label(levels)
     open_ = parse_time(entry_doc["session_open"])
     end = parse_time(entry_doc["session_end"])
     et = parse_time(entry_doc["entry_time"]) if entry_doc.get("entry_time") else now
@@ -143,8 +176,18 @@ def describe(p):
         "%s %s at %s" % (side, p["coin"], p["entry"]),
         "  stop    %s  (%s: %.3f %% away, %s per coin at risk)" % (
             p["stop"], p["stop_rule"], p["risk_pct"], round(p["risk_per_coin"], 6)),
-        "  target  %s  (%s: reward:risk %.2f, %.2f after fees)" % (
-            p["target"], p["target_rule"], p["reward_risk"], p["net_reward_risk"]),
+    ]
+    if p.get("take_profits"):
+        for k, tp in enumerate(p["take_profits"], 1):
+            lines.append("  TP%d     %s  (%gR, close %g %% of the position)" % (k, tp["price"], tp["r"], tp["pct"]))
+        lines.append("  ladder  reward:risk %.2f when all fill, %.2f after fees" % (
+            p["reward_risk"], p["net_reward_risk"]))
+        if p.get("trail_stop") and len(p["take_profits"]) > 1:
+            lines.append("  trail   the stop moves up: " + ladder.trail_text(p["entry"], p["take_profits"]))
+    else:
+        lines.append("  target  %s  (%s: reward:risk %.2f, %.2f after fees)" % (
+            p["target"], p["target_rule"], p["reward_risk"], p["net_reward_risk"]))
+    lines += [
         "  fees    %.1f bps per side = %.2fR at the stop" % (p["fee_bps"], p["fee_r"]),
         "  flat by %s, whatever happens" % stamp(parse_time(p["flat_by"])),
     ]

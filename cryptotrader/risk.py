@@ -56,7 +56,18 @@ def check_order(o, cfg, now, price, meta_row, stats, acct):
         "loss at the stop $%.2f (from %s) vs the risk budget $%.2f (%s %% of %.2f)" % (
             loss, ref, acct["risk_usd"], cfg["risk_pct"], acct["balance"]))
 
-    rr = (abs(target - entry) / abs(entry - stop)) if entry != stop else D(0)
+    if entry == stop:
+        rr = D(0)
+    elif o.get("take_profits"):      # the ladder: the weighted R when every part fills
+        rr = sum(D(str(tp["size"])) * abs(D(str(tp["price"])) - entry) for tp in o["take_profits"]) / (
+            size * abs(entry - stop))
+        good = good and all(sign * (D(str(tp["price"])) - entry) > 0 for tp in o["take_profits"]) and abs(
+            sum(D(str(tp["size"])) for tp in o["take_profits"]) - size) < D("1e-9")
+        checks[1].update(ok=good, message="stop %s and %d take-profits %s" % (
+            o["stop"], len(o["take_profits"]), "on the right sides, adding up to the size" if good
+            else "wrong: a take-profit on the wrong side, or the parts do not add up to the size"))
+    else:
+        rr = abs(target - entry) / abs(entry - stop)
     add("reward:risk", rr >= D(str(cfg["min_reward_risk"])) - D("0.001"),
         "reward:risk %.2f vs your minimum %.2f" % (rr, cfg["min_reward_risk"]))
 

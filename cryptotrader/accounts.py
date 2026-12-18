@@ -15,7 +15,7 @@ from .ledger import OPEN
 def coin_account(cfg, coin, ledger_doc=None):
     start = float((cfg.get("balances") or {}).get(coin, 0.0))
     trades = [t for t in (ledger_doc or {"trades": []})["trades"] if t["coin"] == coin]
-    realized = sum(t.get("pnl", 0.0) for t in trades if t["status"] == "closed")
+    realized = sum(t.get("pnl", 0.0) for t in trades)      # closed trades, and take-profits of open ones
     open_margin = sum(t.get("margin", 0.0) for t in trades if t["status"] in OPEN)
     balance = start + realized
     lev = float(cfg["leverage"])
@@ -32,13 +32,14 @@ def coin_account(cfg, coin, ledger_doc=None):
 
 def describe(rows, cfg):
     lines = ["%-5s %10s %10s %10s %9s %9s %10s %9s" % (
-        "coin", "start", "P&L", "saldo", "risico", "margin", "positie", "dagmax")]
+        "coin", "start", "P&L", "saldo", "risico", "max marg", "max pos", "dagmax")]
     for a in rows:
         lines.append("%-5s %10s %10s %10s %9s %9s %10s %9s" % (
             a["coin"], "{:,.2f}".format(a["start"]), "{:+,.2f}".format(a["realized"]), "{:,.2f}".format(a["balance"]),
             "{:,.2f}".format(a["risk_usd"]), "{:,.2f}".format(a["margin_usd"]), "{:,.2f}".format(a["position_usd"]),
             "{:,.2f}".format(a["daily_loss_usd"])))
     tot = sum(a["balance"] for a in rows)
-    lines.append("Totaal %s USDT. Risico %s %%, margin %s %% van het saldo per coin, %gx leverage (positie = margin x leverage)."
-                 % ("{:,.2f}".format(tot), cfg["risk_pct"], cfg["margin_pct"], float(cfg["leverage"])))
+    lines.append("Totaal %s USDT. Risico %s %% van het saldo per coin bepaalt de grootte; margin = positie / %gx "
+                 "leverage, hoogstens %s %% van het saldo." % ("{:,.2f}".format(tot), cfg["risk_pct"],
+                                                              float(cfg["leverage"]), cfg["margin_pct"]))
     return "\n".join(lines)

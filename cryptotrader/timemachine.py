@@ -30,14 +30,17 @@ import datetime
 import random
 
 from . import setups
-from .core import DAY, INTERVALS, TraderError, iso, parse_time, session_open_on, ts
+from .core import D, DAY, INTERVALS, TraderError, iso, parse_time, session_open_on, ts
 from .exitplan import parse_rule, stop_price, target_price
+from .ladder import Walk, plan_levels, trail_text
 
 MIN_SESSIONS = 10
 FULL = 0.95
 COIN_FLIP = 5.0
 STRONG = 15.0
 MANY_NEITHER = 0.40
+EDGE_FLAT = 0.05      # ladder verdict: average R after fees within +-0.05R is break-even
+EDGE_STRONG = 0.25
 
 
 def past_sessions(bars, plan_open, spec, step, max_sessions=60):
@@ -75,52 +78,41 @@ def build_pool(bars, sessions, step):
     return pool
 
 
-def simulate(pool, entry, stop, target, first, last, side, replays=10000, seed=19, window=2):
-    """Replays slots first..last (inclusive). Returns outcome counts, R list and closes."""
-    long_ = side == "long"
+def simulate(pool, entry, stop, levels, first, last, side, replays=10000, seed=19, window=2, trail=True):
+    """Replays slots first..last (inclusive) with ladder.Walk. levels: [(price, fraction)], one
+    entry for a single target. Returns outcome counts, R list, final prices and the ladder's R
+    when every level fills."""
     risk = abs(entry - stop)
-    r_target = abs(target - entry) / risk
+    r_full = sum(f * abs(px - entry) for px, f in levels) / risk
     slots = sorted(pool)
     lo_s, hi_s = slots[0], slots[-1]
     rng = random.Random(seed)
     randint, choice = rng.randint, rng.choice
     counts = {"target": 0, "stop": 0, "neither": 0}
+    reached = [0] * len(levels)
     Rs, finals = [], []
     for _ in range(replays):
+        w = Walk(side, entry, stop, levels, trail)
         p = entry
-        out = None
         for i in range(first, last + 1):
             j = i if window == 0 else min(hi_s, max(lo_s, i + randint(-window, window)))
             bucket = pool.get(j) or pool.get(i)
             if not bucket:
                 continue
             h, l, c = choice(bucket)
-            hi, lo = p * h, p * l
-            if long_:
-                if lo <= stop:
-                    out = "stop"
-                elif hi >= target:
-                    out = "target"
-            else:
-                if hi >= stop:
-                    out = "stop"
-                elif lo <= target:
-                    out = "target"
-            if out:
+            w.bar(p * h, p * l)
+            if w.done:
                 break
             p = p * c
-        if out == "target":
-            Rs.append(r_target)
-            finals.append(target)
-        elif out == "stop":
-            Rs.append(-1.0)
-            finals.append(stop)
-        else:
-            out = "neither"
-            Rs.append(((p - entry) if long_ else (entry - p)) / risk)
-            finals.append(p)
-        counts[out] += 1
-    return counts, Rs, finals, r_target
+        if not w.done:
+            w.close(p)
+        out = w.outcome()
+        counts[out] = counts.get(out, 0) + 1
+        for k in range(w.hit):
+            reached[k] += 1
+        Rs.append(w.R)
+        finals.append(w.last if w.last is not None else p)
+    return counts, Rs, finals, r_full, reached
 
 
 def replay_history(bars, sessions, plan, cfg, step):
@@ -128,11 +120,13 @@ def replay_history(bars, sessions, plan, cfg, step):
     side = plan["side"]
     sign = 1 if side == "long" else -1
     srule = parse_rule(plan["stop_rule"], "stop")
-    trule = parse_rule(plan["target_rule"], "target")
+    tps = plan.get("take_profits") or []
+    trail = bool(plan.get("trail_stop"))
+    trule = None if tps else parse_rule(plan["target_rule"], "target")
     # absolute price rules become the same distance from the entry
     if srule[0] == "price":
         srule = ("pct", abs(plan["entry"] - plan["stop"]) / plan["entry"] * 100)
-    if trule[0] == "price":
+    if trule and trule[0] == "price":
         trule = ("pct", abs(plan["target"] - plan["entry"]) / plan["entry"] * 100)
     plan_open = parse_time(plan["session_open"])
     flat_off = parse_time(plan["flat_by"]) - plan_open
@@ -162,27 +156,27 @@ def replay_history(bars, sessions, plan, cfg, step):
             continue
         if sign * (entry - stop) <= 0:
             continue
-        target = float(target_price(trule, entry, stop, side))
+        if tps:
+            levels = [(float(target_price(("r", D(str(tp["r"]))), entry, stop, side)), tp["pct"] / 100.0) for tp in tps]
+        else:
+            levels = [(float(target_price(trule, entry, stop, side)), 1.0)]
         flat = open_ + flat_off
         hold = float(cfg.get("max_hold_hours") or 0)
         if hold:
             flat = min(flat, r["entry_time"] + datetime.timedelta(hours=hold))
-        risk = abs(entry - stop)
-        res = None
+        w = Walk(side, entry, stop, levels, trail)
         last_c = entry
         for b in bars[i0 + 1:]:
             if b["t"] + step > ts(flat):
                 break
-            if side == "long":
-                res = "stop" if b["l"] <= stop else "target" if b["h"] >= target else None
-            else:
-                res = "stop" if b["h"] >= stop else "target" if b["l"] <= target else None
+            w.bar(b["h"], b["l"])
             last_c = b["c"]
-            if res:
+            if w.done:
                 break
-        R = (abs(target - entry) / risk if res == "target" else -1.0 if res == "stop"
-             else sign * (last_c - entry) / risk)
-        out.append({"date": open_.date().isoformat(), "outcome": res or "neither",
+        if not w.done:
+            w.close(last_c)
+        R = w.R
+        out.append({"date": open_.date().isoformat(), "outcome": w.outcome(), "tps_hit": w.hit,
                     "entry_time": r["entry_time"].strftime("%H:%M"), "entry_at": iso(r["entry_time"]), "entry": entry,
                     "R": round(R, 3)})
     return out
@@ -212,11 +206,15 @@ def run(plan, bars, cfg, replays=None, seed=None, window=2, source=None):
     last = (ts(flat) - ts(plan_open)) // step - 1          # the last bar that closes by the flat time
     if last < first:
         raise TraderError("no time left: the flat-by time %s is at or before the entry" % iso(flat))
-    counts, Rs, finals, r_target = simulate(pool, plan["entry"], plan["stop"], plan["target"],
-                                            first, last, plan["side"], replays, seed, window)
+    levels = plan_levels(plan)
+    is_ladder = len(levels) > 1
+    counts, Rs, finals, r_target, reached = simulate(
+        pool, plan["entry"], plan["stop"], levels, first, last, plan["side"], replays, seed, window,
+        bool(plan.get("trail_stop")))
     hist = replay_history(bars, sessions, plan, cfg, step)
     fired = [h for h in hist if h["outcome"] != "no trigger"]
     hc = {k: sum(1 for h in fired if h["outcome"] == k) for k in ("target", "stop", "neither")}
+    hc["partial"] = len(fired) - sum(hc.values())
     n = float(replays)
     avg_r = sum(Rs) / n
     fee_r = plan.get("fee_r", 0.0)
@@ -224,7 +222,17 @@ def run(plan, bars, cfg, replays=None, seed=None, window=2, source=None):
     share = counts["target"] / decided * 100 if decided else 0.0
     breakeven = (1 + fee_r) / (1 + r_target) * 100
     gap = share - breakeven
-    if not decided:
+    edge = avg_r - fee_r
+    if is_ladder:
+        # partial closes: no single break-even share, so the verdict reads the average R after fees
+        gap = 100 * edge
+        if abs(edge) < EDGE_FLAT:
+            verdict = "Close to break-even"
+        elif edge > 0:
+            verdict = "Strongly toward the target" if edge >= EDGE_STRONG else "Leans toward the target"
+        else:
+            verdict = "Strongly toward the stop" if -edge >= EDGE_STRONG else "Leans toward the stop"
+    elif not decided:
         verdict = "No replay reached the stop or the target before the flat-by time."
     elif abs(gap) < COIN_FLIP:
         verdict = "Close to a coin flip" if abs(r_target - 1) < 0.05 else "Close to break-even"
@@ -236,7 +244,7 @@ def run(plan, bars, cfg, replays=None, seed=None, window=2, source=None):
     if counts["neither"] / n > MANY_NEITHER:
         notes.append("%.0f %% of the replays hit neither: the price at the flat-by time decides those, "
                      "the target may be far for the time left" % (counts["neither"] / n * 100))
-    if (avg_r - fee_r > 0) != (gap > 0) and decided and abs(gap) >= COIN_FLIP:
+    if not is_ladder and (avg_r - fee_r > 0) != (gap > 0) and decided and abs(gap) >= COIN_FLIP:
         notes.append("the average R after fees (%+.2f) points the other way" % (avg_r - fee_r))
     return {
         "coin": plan["coin"], "side": plan["side"], "setup": plan["setup"],
@@ -248,6 +256,11 @@ def run(plan, bars, cfg, replays=None, seed=None, window=2, source=None):
         "target_pct": round(counts["target"] / n * 100, 1),
         "stop_pct": round(counts["stop"] / n * 100, 1),
         "neither_pct": round(counts["neither"] / n * 100, 1),
+        "partial_pct": round((replays - decided - counts["neither"]) / n * 100, 1),
+        "ladder": ({"take_profits": plan["take_profits"], "trail_stop": bool(plan.get("trail_stop")),
+                    "reached_pct": [round(x / n * 100, 1) for x in reached],
+                    "outcomes_pct": {k: round(v / n * 100, 1) for k, v in sorted(counts.items())}}
+                   if is_ladder else None),
         "target_r": round(r_target, 3), "avg_r": round(avg_r, 3), "fee_r": fee_r,
         "avg_r_after_fees": round(avg_r - fee_r, 3),
         "share_target": round(share, 1), "breakeven_share": round(breakeven, 1),
@@ -262,6 +275,8 @@ def run(plan, bars, cfg, replays=None, seed=None, window=2, source=None):
 
 def describe(r):
     h = r["history"]
+    if r.get("ladder"):
+        return describe_ladder(r)
     lines = [
         "%s %s %s: entry %s, stop %s, target %s (%.2fR), flat by %s" % (
             r["coin"], r["side"], r["setup"], r["entry"], r["stop"], r["target"], r["target_r"],
@@ -285,3 +300,34 @@ def describe(r):
     lines.append("A simulation from the coin's own recent bars, not a prediction.")
     return "\n".join(lines)
 
+
+
+def describe_ladder(r):
+    h, lad = r["history"], r["ladder"]
+    tps = lad["take_profits"]
+    lines = [
+        "%s %s %s: entry %s, stop %s, take-profits %s (%.2fR if all fill), flat by %s" % (
+            r["coin"], r["side"], r["setup"], r["entry"], r["stop"],
+            " / ".join("%s %g%%" % (tp["price"], tp["pct"]) for tp in tps), r["target_r"],
+            r["flat_by"][11:16] + " UTC"),
+        "%d replays (seed %d) of the next %d five-minute bars, drawn from %d full sessions (%s to %s):" % (
+            r["replays"], r["seed"], r["bars_left"], r["pool_sessions"], r["pool_from"], r["pool_to"]),
+        "  stop before TP1  %5.1f %%  (-1R)" % r["stop_pct"],
+    ]
+    for k, (tp, pct) in enumerate(zip(tps, lad["reached_pct"]), 1):
+        lines.append("  reached TP%d      %5.1f %%  (%s, %gR)" % (k, pct, tp["price"], tp["r"]))
+    lines += [
+        "  nothing hit      %5.1f %%  (still open at the flat-by time)" % r["neither_pct"],
+        "  stop trails: %s" % ("on, " + trail_text(r["entry"], tps) if lad["trail_stop"] else "off"),
+        "  average %+.2fR, %+.2fR after fees; price at flat-by: 5 %% %s, median %s, 95 %% %s" % (
+            r["avg_r"], r["avg_r_after_fees"], setups.fmt(r["price_at_flat"]["p5"]),
+            setups.fmt(r["price_at_flat"]["p50"]), setups.fmt(r["price_at_flat"]["p95"])),
+        "History: the same rule on those %d sessions fired %d times: %d every TP, %d partly, %d stop, %d neither%s." % (
+            h["sessions"], h["fired"], h["target"], h["partial"], h["stop"], h["neither"],
+            "" if h["avg_r"] is None else " (average %+.2fR)" % h["avg_r"]),
+        "Verdict: %s (average %+.2fR after fees)." % (r["verdict"], r["avg_r_after_fees"]),
+    ]
+    for n_ in r["notes"]:
+        lines.append("  note: " + n_)
+    lines.append("A simulation from the coin's own recent bars, not a prediction.")
+    return "\n".join(lines)

@@ -25,8 +25,12 @@ python3 cdt.py size --write         # -> trader/orders.json, then /crypto-risk
     size      = the smaller of the two
 
 Because both are percentages of the coin's own balance, they grow after wins
-and shrink after losses. With a tight stop the margin sets the size and the
-loss at the stop is under the risk budget; with a wide stop the risk does.
+and shrink after losses. With margin_pct 100 the risk sets the size: the loss
+at the stop is the full risk budget, and the margin is what that position
+needs at the leverage. Only a very tight stop runs into the margin ceiling.
+A market order is sized from the worse of the plan's entry and the price now,
+as the risk check measures it. With a take-profit ladder every part gets its
+own size (rounded down; the last part takes the rest).
 
 The limits live in `trader/config.json`; the user can change them, you only
 edit that file when they ask:
@@ -35,7 +39,7 @@ edit that file when they ask:
 | --- | --- | --- |
 | `balances` | 2000 per coin | starting USDT per coin; each coin trades its own pot |
 | `risk_pct` | 2.5 | max loss at the stop, fees included, % of the coin's balance |
-| `margin_pct` | 25 | max margin per trade, % of the coin's balance (position = margin x leverage) |
+| `margin_pct` | 100 | ceiling on the margin, % of the coin's balance; the risk sets the size and the margin follows (position / leverage) |
 | `daily_loss_pct` | 7.5 | per coin: no new trades once the day's losses + open risk reach it |
 | `max_trades_per_day` | 3 | per coin, per session |
 | `leverage` / `max_leverage` | 1 / 1 | 1 = no leverage; raise both to use it (user config: 5 / 5) |

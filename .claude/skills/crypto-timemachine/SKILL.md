@@ -28,6 +28,11 @@ the flat-by time, draws a past bar from the same slot (plus or minus
 is checked before the target in every bar, so a bar that touches both counts
 as the stop. History: the plan's own rule re-run on those same sessions.
 
+With a take-profit ladder the replay closes the parts and trails the stop the
+same way the ledger does. It then reports how often each take-profit was
+reached, how often the stop came before TP1, the average R, and a verdict from
+the average R after fees (within 0.05R: break-even; 0.25R or more: strongly).
+
 The verdict compares the target's share of decided replays with the share
 needed to break even at this reward:risk after fees, (1 + fee R) / (1 +
 target R). Under 5 points: a coin flip. 5 to 15: leans. 15 or more: strongly.

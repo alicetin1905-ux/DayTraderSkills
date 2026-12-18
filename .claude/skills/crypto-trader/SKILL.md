@@ -24,8 +24,8 @@ window and the flat-by time count from there.
 
 If `trader/config.json` does not exist, run `python3 cdt.py setup` first and
 tell the user the defaults: 2,000 USDT per coin, each coin its own balance;
-per trade at most 2.5 % of that balance lost at the stop and 25 % of it as
-margin; 7.5 % daily loss limit and 3 trades a day per coin; no leverage,
+per trade at most 2.5 % of that balance lost at the stop, which sets the size
+(the margin follows from it at the leverage, at most the whole balance); 7.5 % daily loss limit and 3 trades a day per coin; no leverage,
 longs only, paper trading. The percentages follow the coin's balance, so they
 grow with wins and shrink with losses (`python3 cdt.py balance`).
 

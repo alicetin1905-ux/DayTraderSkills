@@ -39,7 +39,7 @@ DEFAULT_CONFIG = {
     "allow_short": False,             # perps can short; off until you turn it on
     "balances": {c: 2000.0 for c in COINS},   # starting USDT per coin; each coin trades its own pot
     "risk_pct": 2.5,                  # max loss at the stop per trade, % of the coin's balance, fees included
-    "margin_pct": 25.0,               # max margin per trade, % of the coin's balance (position = margin x leverage)
+    "margin_pct": 100.0,              # ceiling on the margin, % of the coin's balance; the risk sets the size
     "daily_loss_pct": 7.5,            # per coin: no new trades once today's loss + open risk would pass this
     "max_trades_per_day": 3,          # per coin, per session
     "leverage": 1,                    # 1 = no leverage
@@ -51,6 +51,8 @@ DEFAULT_CONFIG = {
     "paper": True,
     "seed": 19,
     "replays": 10000,
+    "take_profits": [],               # e.g. [[1.5, 35], [2.5, 25], [3.5, 40]]: [R, % of the position]; [] = one target
+    "trail_stop": True,               # with take_profits: TP1 moves the stop to the entry, TP2 to TP1, ...
     "default_target": "1R",           # target rule when none is given (plans and the dashboard)
 }
 

@@ -13,6 +13,7 @@ import datetime
 import re
 
 from .core import TraderError, iso, parse_time
+from .ladder import trail_text
 from .sizing import order_core
 from .core import digest
 
@@ -35,8 +36,28 @@ def status(o, risk_doc, now):
     return "READY", ""
 
 
+def ladder_lines(o):
+    out = []
+    for k, tp in enumerate(o["take_profits"], 1):
+        out.append("  take-profit %d: %s, close %s %s (%g %%)" % (k, tp["price"], tp["size"], o["coin"], tp["pct"]))
+    if o.get("trail_stop") and len(o["take_profits"]) > 1:
+        out.append("  trailing stop: " + trail_text(o["entry"], o["take_profits"]))
+    return out
+
+
 def ticket_text(o, paper):
     side = "Buy (long)" if o["side"] == "buy" else "Sell (short)"
+    if o.get("take_profits"):
+        return "\n".join([
+            "%s %s %s at %s on Hyperliquid, %gx leverage%s" % (
+                side, o["size"], o["coin"], "market" if o["entry_type"] == "market" else "a stop-market at %s" % o["entry"],
+                o["leverage"], "  [PAPER]" if paper else "  [LIVE, real money]"),
+            "  notional ~$%.2f, margin ~$%.2f" % (o["notional"], o["margin"]),
+            "  stop-loss %s (reduce-only), flat by %s" % (o["stop"], o["flat_by"].replace("T", " ").replace("Z", " UTC")),
+        ] + ladder_lines(o) + [
+            "  loss at the stop $%.2f, gain if every take-profit fills $%.2f, fees included" % (
+                o["loss_at_stop"], o["gain_at_target"]),
+        ])
     return "\n".join([
         "%s %s %s at %s on Hyperliquid, %gx leverage%s" % (
             side, o["size"], o["coin"], "market" if o["entry_type"] == "market" else "a stop-market at %s" % o["entry"],
@@ -49,6 +70,21 @@ def ticket_text(o, paper):
 
 
 def live_steps(o):
+    if o.get("take_profits"):
+        tps = o["take_profits"]
+        steps = [
+            "Place it yourself in the Hyperliquid app (app.hyperliquid.xyz), this pack never does:",
+            "  1. Market %s, leverage %gx (Cross or Isolated as you prefer)." % (o["coin"], o["leverage"]),
+            "  2. %s %s %s %s, with 'TP/SL' ticked: stop-loss %s, no take-profit there." % (
+                "Buy / Long" if o["side"] == "buy" else "Sell / Short", o["size"], o["coin"],
+                "at market" if o["entry_type"] == "market" else "as a Stop Market at %s" % o["entry"], o["stop"]),
+            "  3. Then one reduce-only Limit %s per take-profit:" % ("Sell" if o["side"] == "buy" else "Buy"),
+        ] + ["       %s %s at %s" % (tp["size"], o["coin"], tp["price"]) for tp in tps]
+        if o.get("trail_stop") and len(tps) > 1:
+            steps.append("  4. Move the stop-loss yourself when a take-profit fills: " + trail_text(o["entry"], tps) + ".")
+        steps.append("  %d. Then log your actual fill: python3 cdt.py ledger fill <id> --price <your fill>" % (
+            5 if o.get("trail_stop") and len(tps) > 1 else 4))
+        return "\n".join(steps)
     return "\n".join([
         "Place it yourself in the Hyperliquid app (app.hyperliquid.xyz), this pack never does:",
         "  1. Market %s, leverage %gx (Cross or Isolated as you prefer)." % (o["coin"], o["leverage"]),
@@ -77,7 +113,8 @@ def confirm(orders_doc, risk_doc, index, reply, now, price, cfg, ledger_doc):
         "status": "open" if paper else "pending-fill",
         "coin": o["coin"], "side": o["side"], "size": o["size"],
         "fill": (price if paper and price is not None else o["entry"]),
-        "stop": o["stop"], "target": o["target"], "flat_by": o["flat_by"],
+        "stop": o["stop"], "stop_initial": o["stop"], "target": o["target"], "flat_by": o["flat_by"],
+        "take_profits": o.get("take_profits"), "trail_stop": bool(o.get("trail_stop")),
         "loss_at_stop": o["loss_at_stop"], "margin": o["margin"], "fingerprint": o["fingerprint"],
         "opened_at": iso(now), "reply": reply,
     }

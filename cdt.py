@@ -278,7 +278,8 @@ def cmd_size(a, cfg):
     p = read_json("plan.json", "plan (run exit plan --write)")
     now = get_now(a)
     acct = accounts.coin_account(cfg, p["coin"], ledger.load())
-    doc = sizing.size(p, cfg, meta_for(a, [p["coin"]]), now, acct)
+    px = prices_at(a, cfg, [p["coin"]], now).get(p["coin"]) if p.get("status") == "triggered" else None
+    doc = sizing.size(p, cfg, meta_for(a, [p["coin"]]), now, acct, px)
     if a.write:
         write_json("orders.json", doc)
     out(a, doc, sizing.describe(doc) + ("\nSaved trader/orders.json. Next: python3 cdt.py risk" if a.write else ""))
@@ -319,9 +320,11 @@ def cmd_ticket(a, cfg):
     trade, o = broker.confirm(orders, risk_doc, a.index, a.reply, now, px, cfg, led)
     ledger.save(led)
     if trade["mode"] == "paper":
-        print("PAPER fill %s: %s %s %s at %s. Stop %s, target %s, flat by %s." % (
+        tgt = ("take-profits " + ", ".join("%s x %s" % (tp["price"], tp["size"]) for tp in trade["take_profits"])
+               if trade.get("take_profits") else "target %s" % trade["target"])
+        print("PAPER fill %s: %s %s %s at %s. Stop %s, %s, flat by %s." % (
             trade["id"], trade["side"].upper(), trade["size"], trade["coin"], trade["fill"],
-            trade["stop"], trade["target"], stamp(parse_time(trade["flat_by"]))))
+            trade["stop"], tgt, stamp(parse_time(trade["flat_by"]))))
         print("Next: python3 cdt.py alerts add --from-plan, then python3 cdt.py ledger to follow it.")
     else:
         print(broker.live_steps(o).replace("<id>", trade["id"]))
@@ -341,8 +344,12 @@ def cmd_ledger(a, cfg):
         else:
             if t["status"] != "open":
                 raise TraderError("%s is not open" % a.id)
+            left = ledger.size_left(t)
+            part = round(ledger.pnl(t, a.price, cfg["fee_bps"], left), 2)
+            t.setdefault("fills", []).append({"kind": "manual", "price": a.price, "size": left, "at": iso(now),
+                                              "pnl": part})
             t.update(status="closed", exit=a.price, exit_reason="manual", closed_at=iso(now),
-                     pnl=round(ledger.pnl(t, a.price, cfg["fee_bps"]), 2))
+                     pnl=round(t.get("pnl", 0.0) + part, 2), loss_at_stop=0.0)
         ledger.save(led)
 
     def bars_for(coin, start):
@@ -351,9 +358,14 @@ def cmd_ledger(a, cfg):
     events = ledger.mark(led, bars_for, now, cfg["fee_bps"], cfg["interval"])
     if events:
         ledger.save(led)
-    for t in events:
-        print("CLOSED %s %s by %s at %s: %s" % (t["id"], t["coin"], t["exit_reason"], t["exit"],
-                                                usd(t["pnl"])))
+    for t, f in events:
+        if t["status"] == "closed" and f is t["fills"][-1]:
+            print("CLOSED %s %s by %s at %s: %s" % (t["id"], t["coin"], t["exit_reason"], t["exit"],
+                                                    usd(t["pnl"])))
+        else:
+            print("%s %s %s: closed %s at %s (%s), stop now %s, %s left" % (
+                t["id"], t["coin"], f["kind"].upper(), f["size"], f["price"], usd(f["pnl"]), t["stop"],
+                ledger.size_left(t)))
     coins = sorted({t["coin"] for t in led["trades"] if t["status"] in ledger.OPEN})
     px = prices_at(a, cfg, coins, now)
     open_, end = session_of(now, cfg["session_open"])

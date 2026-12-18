@@ -42,7 +42,16 @@ def from_plan(doc, plan):
     c = plan["coin"]
     out = [
         add(doc, c, "below" if long_ else "above", plan["stop"], note="STOP %s %s" % (c, plan["stop"])),
-        add(doc, c, "above" if long_ else "below", plan["target"], note="TARGET %s %s" % (c, plan["target"])),
+    ]
+    tps = plan.get("take_profits") or []
+    for k, tp in enumerate(tps, 1):
+        nxt = ("move the stop to %s" % (plan["entry"] if k == 1 else tps[k - 2]["price"])
+               if plan.get("trail_stop") and k < len(tps) else "")
+        out.append(add(doc, c, "above" if long_ else "below", tp["price"],
+                       note="TP%d %s %s: %g %% off%s" % (k, c, tp["price"], tp["pct"], ", " + nxt if nxt else "")))
+    if not tps:
+        out.append(add(doc, c, "above" if long_ else "below", plan["target"], note="TARGET %s %s" % (c, plan["target"])))
+    out += [
         add(doc, c, "at", at=plan["flat_by"], note="FLAT BY: close whatever is still open in %s" % c),
     ]
     return out

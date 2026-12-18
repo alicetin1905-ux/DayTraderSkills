@@ -19,6 +19,7 @@ import os
 import shutil
 
 from . import data, exitplan, news, scanner, setups, timemachine
+from .ladder import Walk, plan_levels
 from .core import (DAY, TraderError, from_ts, iso, parse_time, session_of, ts)
 
 STEP = 300
@@ -27,19 +28,23 @@ STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 # ------------------------------------------------------------------ data
 
-def follow(bars, trigger_t, stop, target, side, flat_t):
-    """What happened after the trigger bar: the first touch of stop or target, or still open."""
-    long_ = side == "long"
+def follow(bars, trigger_t, plan, flat_t):
+    """What happened after the trigger bar, walked with the plan's stop and take-profits:
+    state stop / trail (stopped after a take-profit) / target (every take-profit) / flat / open,
+    with every fill and its time."""
+    w = Walk(plan["side"], plan["entry"], plan["stop"], plan_levels(plan), bool(plan.get("trail_stop")))
+    fills = []
     for b in bars:
         if b["t"] <= trigger_t:
             continue
         if b["t"] + STEP > flat_t:
-            return {"state": "flat", "at": from_ts(flat_t)}
-        if (b["l"] <= stop) if long_ else (b["h"] >= stop):
-            return {"state": "stop", "at": from_ts(b["t"] + STEP)}
-        if (b["h"] >= target) if long_ else (b["l"] <= target):
-            return {"state": "target", "at": from_ts(b["t"] + STEP)}
-    return {"state": "open", "at": None}
+            return {"state": "flat", "at": from_ts(flat_t), "fills": fills, "hit": w.hit, "stop": w.stop}
+        for kind, px, _ in w.bar(b["h"], b["l"]):
+            fills.append({"kind": kind, "price": px, "at": from_ts(b["t"] + STEP)})
+        if w.done:
+            state = "target" if w.how == "target" else "trail" if w.hit else "stop"
+            return {"state": state, "at": fills[-1]["at"], "fills": fills, "hit": w.hit, "stop": w.stop}
+    return {"state": "open", "at": None, "fills": fills, "hit": w.hit, "stop": w.stop}
 
 
 def coin_report(coin, bars, now, cfg, meta_row=None, replays=None):
@@ -93,10 +98,12 @@ def coin_report(coin, bars, now, cfg, meta_row=None, replays=None):
         if rep["plan"] and rep["mode"] == "triggered":
             p = rep["plan"]
             trig_t = pick["trigger_bar"]["t"]
-            f = follow(closed, trig_t, p["stop"], p["target"], p["side"], ts(parse_time(p["flat_by"])))
+            f = follow(closed, trig_t, p, ts(parse_time(p["flat_by"])))
             sign = 1 if p["side"] == "long" else -1
             run = sign * (price - p["entry"]) / p["entry"] * 100
-            if f["state"] == "open":
+            if f["state"] == "open" and f["hit"]:
+                f["note"] = "TP%d geraakt, stop nu %s" % (f["hit"], fp(f["stop"]))
+            elif f["state"] == "open":
                 if now >= deadline:
                     f["note"] = "entry-venster dicht"
                 elif run > float(cfg["stale_pct"]):
@@ -244,12 +251,15 @@ def status_pill(rep):
         p = rep["plan"]
         what = "%s %s" % (p["setup"].upper(), "long" if p["side"] == "long" else "short")
         if tr["state"] == "target":
-            return '<span class="pill ok">%s: target geraakt %s</span>' % (what, esc(lt(tr["at"])))
+            return '<span class="pill ok">%s: %s geraakt %s</span>' % (
+                what, "alle TP's" if p.get("take_profits") else "target", esc(lt(tr["at"])))
+        if tr["state"] == "trail":
+            return '<span class="pill ok">%s: TP%d, daarna trailing stop %s</span>' % (what, tr["hit"], esc(lt(tr["at"])))
         if tr["state"] == "stop":
             return '<span class="pill bad">%s: stop geraakt %s</span>' % (what, esc(lt(tr["at"])))
         if tr["state"] == "flat":
             return '<span class="pill">%s: gesloten op flat-by</span>' % what
-        cls = "ok" if tr.get("note") == "nog in te stappen" else "wait"
+        cls = "ok" if tr.get("note") == "nog in te stappen" or tr.get("hit") else "wait"
         return '<span class="pill %s">%s: open, %s</span>' % (cls, what, esc(tr.get("note", "")))
     if rep["mode"] == "triggered":
         return '<span class="pill">%s getriggerd</span>' % esc(rep["orb"]["setup"])
@@ -264,12 +274,11 @@ def status_pill(rep):
 def tm_bar(tm):
     if not tm:
         return ""
-    return ('<div class="bar"><div style="width:%.1f%%;background:var(--up)">%s</div>'
-            '<div style="width:%.1f%%;background:var(--down)">%s</div>'
-            '<div style="width:%.1f%%;background:var(--grey)">%s</div></div>') % (
-        tm["target_pct"], "%.0f%%" % tm["target_pct"] if tm["target_pct"] >= 8 else "",
-        tm["stop_pct"], "%.0f%%" % tm["stop_pct"] if tm["stop_pct"] >= 8 else "",
-        tm["neither_pct"], "%.0f%%" % tm["neither_pct"] if tm["neither_pct"] >= 8 else "")
+    segs = [(tm["target_pct"], "var(--up)"), (tm.get("partial_pct") or 0, "var(--accent)"),
+            (tm["stop_pct"], "var(--down)"), (tm["neither_pct"], "var(--grey)")]
+    return '<div class="bar">%s</div>' % "".join(
+        '<div style="width:%.1f%%;background:%s">%s</div>' % (w, c, "%.0f%%" % w if w >= 8 else "")
+        for w, c in segs if w > 0)
 
 
 VERDICT_NL = {
@@ -309,8 +318,15 @@ def chart_data(r, days=4):
                   {"title": "OR laag", "price": orb["or_low"], "color": "#8f8373", "style": 2}]
     if p:
         lines += [{"title": "entry", "price": p["entry"], "color": "#ff8a1f", "style": 0},
-                  {"title": "stop", "price": p["stop"], "color": "#f0524f", "style": 1},
-                  {"title": "target", "price": p["target"], "color": "#26c281", "style": 1}]
+                  {"title": "stop", "price": p["stop"], "color": "#f0524f", "style": 1}]
+        if p.get("take_profits"):
+            lines += [{"title": "TP%d" % k, "price": tp["price"], "color": "#26c281", "style": 1}
+                      for k, tp in enumerate(p["take_profits"], 1)]
+            tr = r.get("trade") or {}
+            if tr.get("hit") and tr.get("state") == "open" and tr.get("stop") != p["stop"]:
+                lines.append({"title": "stop nu", "price": tr["stop"], "color": "#f0524f", "style": 0})
+        else:
+            lines.append({"title": "target", "price": p["target"], "color": "#26c281", "style": 1})
     marks = []
     if bars and ts(r["session_open"]) >= bars[0]["t"]:
         marks.append({"time": lt_ts(ts(r["session_open"])), "position": "aboveBar", "color": "#a1937f",
@@ -322,11 +338,13 @@ def chart_data(r, days=4):
                       "color": "#ff8a1f", "shape": "arrowUp" if long_ else "arrowDown",
                       "text": "%s %s" % (p["setup"], p["side"])})
         tr = r.get("trade") or {}
-        if tr.get("state") in ("stop", "target") and tr.get("at"):
-            hit = ts(tr["at"]) - STEP
-            marks.append({"time": lt_ts(hit), "position": "aboveBar" if tr["state"] == "target" else "belowBar",
-                          "color": "#26c281" if tr["state"] == "target" else "#f0524f", "shape": "circle",
-                          "text": tr["state"]})
+        for f in tr.get("fills", []):
+            if f["kind"] == "flat-by":
+                continue
+            good = f["kind"] != "stop" or tr.get("hit")
+            text = f["kind"] if f["kind"] == "stop" else f["kind"].upper() if p.get("take_profits") else "target"
+            marks.append({"time": lt_ts(ts(f["at"]) - STEP), "position": "aboveBar" if long_ == bool(good) else "belowBar",
+                          "color": "#26c281" if good else "#f0524f", "shape": "circle", "text": text})
     marks.sort(key=lambda m: m["time"])
     return {
         "coin": r["coin"],
@@ -386,7 +404,8 @@ def chart_card(r):
         keys.append('<span style="--c:#8f8373">opening range</span>')
     if r["plan"]:
         keys += ['<span style="--c:#ff8a1f">entry</span>', '<span style="--c:#f0524f">stop</span>',
-                 '<span style="--c:#26c281">target</span>']
+                 '<span style="--c:#26c281">%s</span>' % ("TP1 / TP2 / TP3" if len(r["plan"].get("take_profits") or []) == 3
+                                                          else "take-profits" if r["plan"].get("take_profits") else "target")]
     buttons = "".join('<button type="button" data-view="%s">%s</button>' % (v, l) for v, l in (
         ("sessie", "Sessie"), ("6u", "6u"), ("24u", "24u"), ("3d", "3d"), ("alles", "Alles")))
     return """<div class="card section" id="chart"><div class="chartbar"><h3>%s · 5 minuten</h3>%s</div>
@@ -407,8 +426,14 @@ def overview(doc, session_txt):
         tm = r["tm"]
         tm_txt = ""
         if tm:
-            tm_txt = '%s<div class="small">Time Machine: %s · target eerst %.0f %%, stop eerst %.0f %% · %+.2fR na fees</div>' % (
-                tm_bar(tm), verdict_nl(tm), tm["target_pct"], tm["stop_pct"], tm["avg_r_after_fees"])
+            if tm.get("ladder"):
+                rp = tm["ladder"]["reached_pct"]
+                tm_txt = '%s<div class="small">Time Machine: %s · %s · stop eerst %.0f %% · %+.2fR na fees</div>' % (
+                    tm_bar(tm), verdict_nl(tm), " ".join("TP%d %.0f %%" % (k, x) for k, x in enumerate(rp, 1)),
+                    tm["stop_pct"], tm["avg_r_after_fees"])
+            else:
+                tm_txt = '%s<div class="small">Time Machine: %s · target eerst %.0f %%, stop eerst %.0f %% · %+.2fR na fees</div>' % (
+                    tm_bar(tm), verdict_nl(tm), tm["target_pct"], tm["stop_pct"], tm["avg_r_after_fees"])
         cards.append("""<div class="card"><h2><a href="%s.html">%s</a></h2>
 <div class="big">%s</div><div class="small"><span class="%s">%s</span> sessie · <span class="%s">%s</span> 24u</div>
 %s<div>%s</div>%s</div>""" % (
@@ -454,6 +479,31 @@ def news_block(items, coin, errors=(), limit=12):
         "" if coin is None else " " + esc(coin), "".join(lis), err)
 
 
+def target_rows(p):
+    tps = p.get("take_profits")
+    if not tps:
+        return "<tr><td>Target</td><td>%s (%s)</td></tr>" % (esc(fp(p["target"])), esc(p["target_rule"]))
+    rows = "".join("<tr><td>TP%d</td><td class='up'>%s (%gR, %g %% dicht)</td></tr>" % (
+        k, esc(fp(tp["price"])), tp["r"], tp["pct"]) for k, tp in enumerate(tps, 1))
+    if p.get("trail_stop") and len(tps) > 1:
+        steps = ["na TP1 naar %s (entry)" % fp(p["entry"])] + [
+            "na TP%d naar %s (TP%d)" % (k + 1, fp(tps[k - 1]["price"]), k) for k in range(1, len(tps) - 1)]
+        rows += "<tr><td>Trailing stop</td><td>%s</td></tr>" % esc(", ".join(steps))
+    return rows
+
+
+OUTCOME_NL = {"target": "target", "stop": "stop", "neither": "open tot flat-by"}
+
+
+def outcome_nl(d, ladder):
+    o = d["outcome"]
+    if ladder and o == "target":
+        return "alle TP's"
+    if o.startswith("tp"):
+        return "%s + trail" % o.upper()
+    return OUTCOME_NL.get(o, o)
+
+
 def coin_page(r, doc):
     if r.get("error"):
         return '<div class="card"><h2>%s</h2>%s</div>' % (esc(r["coin"]), status_pill(r))
@@ -487,13 +537,14 @@ def coin_page(r, doc):
         title = "Plan" if r["mode"] == "triggered" else "Als het nu uitbreekt (nog niet getriggerd)"
         plan_html = """<div class="card"><h3>%s</h3><table>
 <tr><td>Setup</td><td>%s %s</td></tr><tr><td>Entry</td><td>%s%s</td></tr>
-<tr><td>Stop</td><td>%s (%s, %.2f %%)</td></tr><tr><td>Target</td><td>%s (%s)</td></tr>
-<tr><td>Reward:risk</td><td>%.2f · %.2f na fees</td></tr><tr><td>Fees</td><td>%.2fR</td></tr>
+<tr><td>Stop</td><td>%s (%s, %.2f %%)</td></tr>%s
+<tr><td>Reward:risk</td><td>%.2f · %.2f na fees%s</td></tr><tr><td>Fees</td><td>%.2fR</td></tr>
 <tr><td>Flat by</td><td>%s</td></tr></table></div>""" % (
             esc(title), esc(p["setup"]), esc(p["side"]), esc(fp(p["entry"])),
             esc(" om " + lt(parse_time(p["entry_time"]))) if r["mode"] == "triggered" else "",
-            esc(fp(p["stop"])), esc(p["stop_rule"]), p["risk_pct"], esc(fp(p["target"])), esc(p["target_rule"]),
-            p["reward_risk"], p["net_reward_risk"], p["fee_r"], esc(lt(parse_time(p["flat_by"]))))
+            esc(fp(p["stop"])), esc(p["stop_rule"]), p["risk_pct"], target_rows(p),
+            p["reward_risk"], p["net_reward_risk"], " (alle TP's)" if p.get("take_profits") else "",
+            p["fee_r"], esc(lt(parse_time(p["flat_by"]))))
     tm_html = ""
     if tm:
         h = tm["history"]
@@ -501,24 +552,37 @@ def coin_page(r, doc):
         dl = "".join("<tr><td>%s</td><td>%s</td><td>%s</td><td class='%s'>%s</td><td>%+.2fR</td></tr>" % (
             esc(local(parse_time(d["entry_at"])).strftime("%d-%m")), esc(lt(parse_time(d["entry_at"]))),
             esc(fp(d.get("entry"))),
-            "up" if d["outcome"] == "target" else "down" if d["outcome"] == "stop" else "",
-            esc({"target": "target", "stop": "stop", "neither": "open tot flat-by"}[d["outcome"]]), d["R"])
+            "up" if d["outcome"] == "target" or d["outcome"].startswith("tp") else "down" if d["outcome"] == "stop" else "",
+            esc(outcome_nl(d, tm.get("ladder"))), d["R"])
             for d in reversed(days))
+        lad = tm.get("ladder")
+        if lad:
+            odds = "<tr><td>Stop vóór TP1</td><td class=\"down\">%.1f %%</td></tr>%s<tr><td>Niets geraakt</td><td>%.1f %%</td></tr>" % (
+                tm["stop_pct"], "".join("<tr><td>TP%d gehaald (%gR)</td><td class=\"up\">%.1f %%</td></tr>" % (
+                    k, tp["r"], x) for k, (tp, x) in enumerate(zip(lad["take_profits"], lad["reached_pct"]), 1)),
+                tm["neither_pct"])
+            hist_txt = '<span class="up">%d alle TP\'s</span>, %d deels, <span class="down">%d stop</span>, %d open' % (
+                h["target"], h["partial"], h["stop"], h["neither"])
+        else:
+            odds = ("<tr><td>Target eerst</td><td class=\"up\">%.1f %%</td></tr><tr><td>Stop eerst</td><td class=\"down\">%.1f %%</td></tr>"
+                    "<tr><td>Geen van beide</td><td>%.1f %%</td></tr><tr><td>Nodig voor break-even</td><td>%.1f %% van de beslisten</td></tr>") % (
+                tm["target_pct"], tm["stop_pct"], tm["neither_pct"], tm["breakeven_share"])
+            hist_txt = '<span class="up">%d target</span>, <span class="down">%d stop</span>, %d open' % (
+                h["target"], h["stop"], h["neither"])
         tm_html = """<div class="card"><h3>Time Machine</h3>
 <div class="verdict">%s</div>%s
-<table><tr><td>Target eerst</td><td class="up">%.1f %%</td></tr><tr><td>Stop eerst</td><td class="down">%.1f %%</td></tr>
-<tr><td>Geen van beide</td><td>%.1f %%</td></tr><tr><td>Nodig voor break-even</td><td>%.1f %% van de beslisten</td></tr>
+<table>%s
 <tr><td>Gemiddeld</td><td>%+.2fR · %+.2fR na fees</td></tr>
 <tr><td>Prijs op flat-by (5 / 50 / 95 %%)</td><td>%s / %s / %s</td></tr></table>
 <p class="small mute">%d replays (seed %d) uit %d volledige sessies (%s t/m %s).</p></div>
 <div class="card"><h3>Dezelfde regel op echte dagen</h3>
-<p>%d sessies, %d keer afgegaan: <span class="up">%d target</span>, <span class="down">%d stop</span>, %d open%s.</p>
+<p>%d sessies, %d keer afgegaan: %s%s.</p>
 <div class="scroll"><table><tr><th>Dag</th><th>Entry</th><th>Prijs</th><th>Uitkomst</th><th>R</th></tr>%s</table></div></div>""" % (
-            verdict_nl(tm), tm_bar(tm), tm["target_pct"], tm["stop_pct"], tm["neither_pct"], tm["breakeven_share"],
+            verdict_nl(tm), tm_bar(tm), odds,
             tm["avg_r"], tm["avg_r_after_fees"], esc(fp(tm["price_at_flat"]["p5"])), esc(fp(tm["price_at_flat"]["p50"])),
             esc(fp(tm["price_at_flat"]["p95"])), tm["replays"], tm["seed"], tm["pool_sessions"],
             esc(tm["pool_from"]), esc(tm["pool_to"]),
-            h["sessions"], h["fired"], h["target"], h["stop"], h["neither"],
+            h["sessions"], h["fired"], hist_txt,
             "" if h["avg_r"] is None else ", gemiddeld %+.2fR" % h["avg_r"], dl)
     elif r.get("tm_error"):
         tm_html = '<div class="card"><h3>Time Machine</h3><p class="mute">%s</p></div>' % esc(r["tm_error"])
@@ -545,7 +609,7 @@ def write(doc, outdir, refresh=60):
         tm = r["tm"] or {}
         summary["coins"].append({
             "coin": r["coin"], "price": r["price"], "setups": r["row"]["setups"], "mode": r["mode"],
-            "plan": {k: r["plan"][k] for k in ("setup", "side", "entry", "stop", "target", "flat_by")} if r["plan"] else None,
+            "plan": {k: r["plan"].get(k) for k in ("setup", "side", "entry", "stop", "target", "take_profits", "flat_by")} if r["plan"] else None,
             "timemachine": {k: tm.get(k) for k in ("verdict", "target_pct", "stop_pct", "neither_pct", "avg_r_after_fees")} if tm else None,
             "trade": {"state": r["trade"]["state"], "note": r["trade"].get("note")} if r.get("trade") else None})
     pages["data.json"] = json.dumps(summary, indent=2)

@@ -41,5 +41,6 @@ a private key, a seed phrase or an API secret, and refuse if offered one.
    this paper order." Do not ask leading questions.
 2. On the user's yes, run `ticket confirm N --reply "<their words>"`, then
    `alerts add --from-plan` (via `/crypto-alerts`).
-3. `ledger` closes paper trades at the stop or target (the stop wins when
+3. `ledger` closes paper trades at the stop or target, part by part with a
+   take-profit ladder, moving the stop after each take-profit (the stop wins when
    one bar touches both) or at the flat-by time, fees included.

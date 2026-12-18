@@ -17,8 +17,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import cdt  # noqa: E402
-from cryptotrader import (accounts, alerts, broker, exitplan, ledger, news, risk, setups, sizing,  # noqa: E402
-                          timemachine)
+from cryptotrader import (accounts, alerts, broker, exitplan, ladder, ledger, news, risk, setups,  # noqa: E402
+                          sizing, timemachine)
 from cryptotrader.core import (DEFAULT_CONFIG, TraderError, floor_size, load_config, parse_time,  # noqa: E402
                                round_px, session_of, ts)
 
@@ -172,8 +172,15 @@ class SizeRisk(unittest.TestCase):
         self.assertLessEqual(o["loss_at_stop"], 10.0)
         self.assertTrue(o["limited_by"].startswith("risk"), o["limited_by"])
 
-    def test_margin_limited(self):
+    def test_risk_sets_the_size(self):
         o = sizing.size(PLAN, cfg(leverage=5, max_leverage=5))["orders"][0]
+        self.assertEqual(o["size"], 0.14938)     # $50 / (294 + fees 40.70)
+        self.assertEqual((o["notional"], o["margin"]), (6776.62, 1355.32))
+        self.assertTrue(49.9 < o["loss_at_stop"] <= 50.0)
+        self.assertTrue(o["limited_by"].startswith("risk"), o["limited_by"])
+
+    def test_margin_limited(self):
+        o = sizing.size(PLAN, cfg(leverage=5, max_leverage=5, margin_pct=25.0))["orders"][0]
         self.assertEqual(o["size"], 0.0551)      # 25 % of 2000 = $500 margin x 5 = $2,500
         self.assertLessEqual(o["notional"], 2500)
         self.assertLessEqual(o["margin"], 500)
@@ -184,7 +191,7 @@ class SizeRisk(unittest.TestCase):
             sizing.size(PLAN, cfg(risk_pct=0.0025))
 
     def test_budgets_follow_the_coin_balance(self):
-        c = cfg(leverage=5, max_leverage=5)
+        c = cfg(leverage=5, max_leverage=5, margin_pct=25.0)
         a = accounts.coin_account(c, "BTC", {"trades": []})
         self.assertEqual((a["balance"], a["risk_usd"], a["margin_usd"], a["position_usd"]), (2000, 50, 500, 2500))
         won = {"trades": [led_trade(pnl=400.0), led_trade("ETH", pnl=-1000.0)]}
@@ -196,6 +203,27 @@ class SizeRisk(unittest.TestCase):
         self.assertEqual(o["size"], 0.06613)     # $600 x 5 / 45365
         with self.assertRaises(TraderError):
             sizing.size(PLAN, c, acct=accounts.coin_account(c, "BTC", {"trades": [led_trade(pnl=-2000.0)]}))
+
+    def test_ladder_plan_size_and_risk(self):
+        c = cfg(leverage=5, max_leverage=5, take_profits=[[1.5, 35], [2.5, 25], [3.5, 40]])
+        plan = exitplan.add_ladder(dict(PLAN, fee_bps=4.5, fee_per_coin_at_stop=40.70, warnings=[]),
+                                   ladder.config_levels(c), True, 1.0)
+        self.assertEqual([tp["price"] for tp in plan["take_profits"]], [45806.0, 46100.0, 46394.0])
+        self.assertEqual((plan["target"], plan["reward_risk"]), (46394.0, 2.55))
+        o = sizing.size(plan, c, price=45380.0)["orders"][0]     # 15 above the entry: sized from there
+        parts = [tp["size"] for tp in o["take_profits"]]
+        self.assertEqual(o["size"], 0.14297)                 # $50 / (309 + fees 40.70)
+        self.assertEqual(parts, [0.05003, 0.03574, 0.0572])
+        self.assertAlmostEqual(sum(parts), o["size"], places=9)
+        r = risk.run({"orders": [o]}, c, T("2026-12-18 00:27"), {"BTC": 45380.0},
+                     {"BTC": {"maxLeverage": 40, "funding": 0.0000125}}, {"trades": []})["results"][0]
+        self.assertEqual(r["verdict"], "PASS", r["reasons"])
+        rr = next(x for x in r["checks"] if x["check"] == "reward:risk")
+        self.assertIn("2.55", rr["message"])
+        bad = dict(o, take_profits=[dict(o["take_profits"][0], size=0.1)] + o["take_profits"][1:])
+        bad["fingerprint"] = sizing.digest(sizing.order_core(bad))
+        r = risk.run({"orders": [bad]}, c, T("2026-12-18 00:27"), {"BTC": 45380.0}, {}, {"trades": []})
+        self.assertIn("bracket", self.failed(r["results"][0]))
 
     def test_legacy_config_becomes_percentages(self):
         d = tempfile.mkdtemp()
@@ -287,16 +315,66 @@ class LedgerAlerts(unittest.TestCase):
         b = bars_from("2026-12-18 00:00", [100, 100, 100.2], highs=[100.1, 100.3, 101.5],
                       lows=[99.9, 99.5, 98.5])
         ev = ledger.mark(led, lambda c, s: b, T("2026-12-18 00:20"), 4.5)
-        self.assertEqual(ev[0]["exit_reason"], "stop")
-        self.assertEqual(ev[0]["exit"], 99.0)
-        self.assertEqual(ev[0]["pnl"], -0.01)
+        t = ev[0][0]
+        self.assertEqual(t["exit_reason"], "stop")
+        self.assertEqual(t["exit"], 99.0)
+        self.assertEqual(t["pnl"], -0.01)
 
     def test_flat_by(self):
         led = {"trades": [self.trade()]}
         b = bars_from("2026-12-18 00:00", [100.0 + 0.01 * i for i in range(20)])
         ev = ledger.mark(led, lambda c, s: b, T("2026-12-18 01:30"), 0)
-        self.assertEqual(ev[0]["exit_reason"], "flat-by")
-        self.assertEqual(ev[0]["exit"], b[11]["c"])        # the 00:55 bar closes at 01:00
+        self.assertEqual(ev[0][0]["exit_reason"], "flat-by")
+        self.assertEqual(ev[0][0]["exit"], b[11]["c"])        # the 00:55 bar closes at 01:00
+
+    def test_ladder_trails_the_stop(self):
+        t = dict(self.trade(), size=1.0, target=103.5, trail_stop=True,
+                 take_profits=[{"r": 1.5, "pct": 35, "price": 101.5, "size": 0.35},
+                               {"r": 2.5, "pct": 25, "price": 102.5, "size": 0.25},
+                               {"r": 3.5, "pct": 40, "price": 103.5, "size": 0.4}])
+        led = {"trades": [t]}
+        # TP1 in bar 2, TP2 in bar 3, then back down through TP1's price: the trailed stop
+        b = bars_from("2026-12-18 00:00", [100, 100.5, 101.6, 102.4, 101.0],
+                      highs=[100.1, 100.8, 101.7, 102.6, 102.0], lows=[99.9, 100.2, 100.9, 101.8, 100.5])
+        ev = ledger.mark(led, lambda c, s: b, T("2026-12-18 00:30"), 0)
+        self.assertEqual([f["kind"] for _, f in ev], ["tp1", "tp2", "stop"])
+        self.assertEqual(t["status"], "closed")
+        self.assertEqual(t["exit_reason"], "trailing stop")
+        self.assertEqual(t["exit"], 101.5)                  # stop moved to TP1 after TP2
+        self.assertEqual(t["pnl"], 1.75)                    # 0.35x1.5 + 0.25x2.5 + 0.40x1.5
+        self.assertEqual(ledger.mark(led, lambda c, s: b, T("2026-12-18 00:30"), 0), [])
+
+    def test_ladder_partial_then_open(self):
+        t = dict(self.trade(), size=1.0, target=103.5, trail_stop=True,
+                 take_profits=[{"r": 1.5, "pct": 35, "price": 101.5, "size": 0.35},
+                               {"r": 2.5, "pct": 25, "price": 102.5, "size": 0.25},
+                               {"r": 3.5, "pct": 40, "price": 103.5, "size": 0.4}])
+        led = {"trades": [t]}
+        b = bars_from("2026-12-18 00:00", [100, 100.5, 101.6, 101.2],
+                      highs=[100.1, 100.8, 101.7, 101.4], lows=[99.9, 100.2, 100.9, 100.6])
+        ev = ledger.mark(led, lambda c, s: b, T("2026-12-18 00:25"), 0)
+        self.assertEqual([f["kind"] for _, f in ev], ["tp1"])
+        self.assertEqual((t["status"], t["stop"], t["pnl"], ledger.size_left(t)), ("open", 100.0, 0.53, 0.65))
+        self.assertEqual(t["loss_at_stop"], 0.0)            # break-even: nothing left at risk
+        self.assertEqual(accounts.coin_account(cfg(), "BTC", led)["realized"], 0.53)
+
+    def test_walk(self):
+        lv = [(101.5, 0.35), (102.5, 0.25), (103.5, 0.40)]
+        w = ladder.Walk("long", 100, 99, lv, True)
+        w.bar(101.6, 100.5)
+        self.assertEqual((w.hit, w.stop), (1, 100))
+        w.bar(100.5, 99.9)                                   # back to the entry: break-even
+        self.assertEqual((w.outcome(), round(w.R, 3)), ("tp1", 0.525))
+        w = ladder.Walk("short", 100, 101, lv and [(98.5, 0.35), (97.5, 0.25), (96.5, 0.40)], True)
+        w.bar(100.2, 96.0)                                   # all three in one bar
+        self.assertEqual((w.outcome(), round(w.R, 3)), ("target", 2.55))
+        w = ladder.Walk("long", 100, 99, lv, True)
+        w.bar(101.6, 98.0)                                   # stop and TP1 in one bar: the stop
+        self.assertEqual((w.outcome(), w.R), ("stop", -1.0))
+        with self.assertRaises(TraderError):
+            ladder.config_levels({"take_profits": [[1.5, 35], [2.5, 25], [3.5, 60]]})
+        with self.assertRaises(TraderError):
+            ladder.config_levels({"take_profits": [[2.5, 50], [1.5, 50]]})
 
     def test_alerts_ring_once(self):
         doc = {"alerts": []}
@@ -378,25 +456,50 @@ class Flow(unittest.TestCase):
         self.assertEqual(json.loads(txt2)["avg_r"], r["avg_r"])        # same seed, same numbers
 
         self.run_cli("size", "--write")
-        self.assertEqual(self.read("orders.json")["orders"][0]["size"], 0.0551)
+        self.assertEqual(self.read("orders.json")["orders"][0]["size"], 0.14938)   # risk: $50 at the stop
         rc, txt = self.run_cli("risk")
         self.assertIn("#1 BTC: PASS", txt)
 
         rc, txt = self.run_cli("ticket", "confirm", "1", "--reply", "ok")
         self.assertEqual(rc, 2)
         rc, txt = self.run_cli("ticket", "confirm", "1", "--reply", "yes")
-        self.assertIn("PAPER fill T1: BUY 0.0551 BTC at 45209.0", txt)
+        self.assertIn("PAPER fill T1: BUY 0.14938 BTC at 45209.0", txt)
         self.run_cli("alerts", "add", "--from-plan")
 
         rc, txt = self.run_cli("alerts", "check", now="2026-12-18 03:00")
         self.assertIn("ALERT A1", txt)
         rc, txt = self.run_cli("ledger", now="2026-12-18 03:00")
-        self.assertIn("CLOSED T1 BTC by stop at 45071.0: -$9.84", txt)
+        self.assertIn("CLOSED T1 BTC by stop at 45071.0: -$26.68", txt)
         rc, txt = self.run_cli("risk", now="2026-12-18 03:00")
         self.assertIn("1 of 3 BTC trades taken", txt)
         rc, txt = self.run_cli("balance", now="2026-12-18 03:00")
-        self.assertIn("1,990.16", txt)          # BTC: 2000 - 9.84; the others untouched
-        self.assertEqual(txt.count("2,000.00"), 7)
+        self.assertIn("1,973.32", txt)          # BTC: 2000 - 26.68; the others untouched
+        eth = next(line for line in txt.splitlines() if line.startswith("ETH"))
+        self.assertEqual(eth.split()[1:5], ["2,000.00", "+0.00", "2,000.00", "50.00"])
+
+    def test_ladder_flow(self):
+        with open(os.path.join(self.dir, "config.json"), "w") as fh:
+            json.dump({"leverage": 5, "max_leverage": 5, "take_profits": [[1.5, 35], [2.5, 25], [3.5, 40]],
+                       "trail_stop": True}, fh)
+        self.run_cli("entry", "check", "BTC", "--write")
+        rc, txt = self.run_cli("exit", "plan", "--write")
+        self.assertIn("TP3     46394.0", txt)
+        self.assertIn("TP1 -> 45365.0 (entry), TP2 -> 45806.0 (TP1)", txt)
+        rc, txt = self.run_cli("tm", "run", "--json")
+        r = json.loads(txt)
+        lad = r["ladder"]
+        self.assertEqual(lad["reached_pct"], sorted(lad["reached_pct"], reverse=True))
+        self.assertEqual(r["stop_pct"] + lad["reached_pct"][0] + r["neither_pct"], 100.0)
+        self.assertEqual(r["history"]["fired"], 13)
+        self.run_cli("size", "--write")
+        o = self.read("orders.json")["orders"][0]
+        self.assertEqual([tp["size"] for tp in o["take_profits"]], [0.05228, 0.03734, 0.05976])
+        rc, txt = self.run_cli("risk")
+        self.assertIn("#1 BTC: PASS", txt)
+        rc, txt = self.run_cli("ticket", "confirm", "1", "--reply", "ja")
+        self.assertIn("take-profits 45806.0 x 0.05228", txt)
+        rc, txt = self.run_cli("ledger", now="2026-12-18 03:00")
+        self.assertIn("CLOSED T1 BTC by stop at 45071.0: -$26.68", txt)
 
     def test_scan_and_errors(self):
         rc, txt = self.run_cli("scan", "--write", now="2026-12-18 13:00")
@@ -418,7 +521,8 @@ class Dashboard(unittest.TestCase):
         try:
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                rc = cdt.main(["--offline", FIX, "--now", "2026-12-18 13:00", "dashboard", "--out", out,
+                rc = cdt.main(["--offline", FIX, "--now", "2026-12-18 13:00",      # defaults, not your config
+                               "--config", os.path.join(out, "none.json"), "dashboard", "--out", out,
                                "--replays", "2000"])
             self.assertEqual(rc, 0, buf.getvalue())
             self.assertEqual(sorted(os.listdir(out)),
@@ -448,6 +552,19 @@ class Dashboard(unittest.TestCase):
                 self.assertNotIn(word, index)          # public pages: market data only
         finally:
             shutil.rmtree(out)
+
+    def test_ladder_on_the_coin_page(self):
+        from cryptotrader import dashboard, data as cdata
+        bars = cdata.get_bars("BTC", "5m", T("2026-12-01"), T("2026-12-18 13:00"), "hyperliquid", FIX)
+        c = cfg(take_profits=[[1.5, 35], [2.5, 25], [3.5, 40]])
+        r = dashboard.coin_report("BTC", bars, T("2026-12-18 13:00"), c, replays=2000)
+        self.assertEqual(r["trade"]["state"], "stop")            # stopped before TP1
+        lines = [l["title"] for l in dashboard.chart_data(r)["lines"]]
+        self.assertEqual(lines, ["OR hoog", "OR laag", "entry", "stop", "TP1", "TP2", "TP3"])
+        page = dashboard.coin_page(r, {"context": {}, "news": [], "news_errors": []})
+        self.assertIn("TP3", page)
+        self.assertIn("na TP1 naar 45,365.0 (entry), na TP2 naar 45,806.0 (TP1)", page)
+        self.assertIn("Stop vóór TP1", page)
 
     def test_pending_breakout_is_planned_at_the_range_edge(self):
         from cryptotrader import dashboard

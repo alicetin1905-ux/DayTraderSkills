@@ -85,22 +85,30 @@ Al aangemaakt voor BTC, ETH, SOL en HYPE. Pas aan wat je wilt:
 | `entry_window_hours` | 12 | na hoeveel uur sinds de open er geen nieuwe entries meer komen |
 | `max_hold_hours` | 0 | 0 = vasthouden tot vlak voor de volgende sessie; bv. 4 = maximaal 4 uur in een trade |
 | `balances` | 2000 per coin | startsaldo in USDT per coin: BTC, ETH, SOL en HYPE hebben elk een eigen pot |
-| `risk_pct` | 2.5 | max verlies op de stop per trade (fees inbegrepen), in % van het saldo van die coin: 2,5 % van 2000 = $50 |
-| `margin_pct` | 25 | max margin per trade, in % van het saldo van die coin: 25 % van 2000 = $500. Positie = margin × leverage |
+| `risk_pct` | 2.5 | verlies op de stop per trade (fees inbegrepen), in % van het saldo van die coin: 2,5 % van 2000 = $50. Dit bepaalt de grootte |
+| `margin_pct` | 100 | plafond voor de margin, in % van het saldo van die coin. De margin volgt uit het risico: positie / leverage |
 | `daily_loss_pct` | 7.5 | per coin: geen nieuwe trades meer zodra het verlies van vandaag plus het open risico dit bereikt ($150 bij 2000) |
 | `max_trades_per_day` | 3 | per coin, per sessie |
 | `leverage` / `max_leverage` | 5 / 5 | jouw instelling (standaard 1 / 1). Leverage vergroot verlies net zo hard als winst, en geeft een liquidatieprijs |
 | `allow_short` | false | perps kunnen shorten; zet op true om ook short-setups te zien |
 | `fee_bps` | 4.5 | taker fee per kant (Hyperliquid basistarief 0,045 %) |
-| `default_target` | `"1R"` | target voor plannen en het dashboard, bv. `"1.5R"` of `"2R"` |
+| `take_profits` | `[[1.5,35],[2.5,25],[3.5,40]]` | gedeeltelijke take-profits: [R, % van de positie]. Leeg (`[]`) = één target |
+| `trail_stop` | true | na TP1 gaat de stop naar de entry (break-even), na TP2 naar TP1 |
+| `default_target` | `"1R"` | target als `take_profits` leeg is, bv. `"1.5R"` of `"2R"` |
 | `paper` | true | false = live: je krijgt stappen voor de Hyperliquid-app, je plaatst zelf |
 
 Het saldo van een coin is het startsaldo plus de gerealiseerde winst en verlies van
-die coin. Risico, margin en daglimiet zijn percentages daarvan, dus ze groeien mee
-als een coin wint en krimpen als hij verliest. Bekijk ze met `python3 cdt.py balance`.
-De grootte van een trade is de kleinste van twee: wat past binnen het risico op de
-stop, en wat past binnen de margin × leverage. Bij een krappe stop bepaalt de margin
-de grootte en is het verlies op de stop kleiner dan $50.
+die coin (ook de al genomen take-profits van een open trade). Risico en daglimiet
+zijn percentages daarvan, dus ze groeien mee als een coin wint en krimpen als hij
+verliest. Bekijk ze met `python3 cdt.py balance`.
+
+Het risico bepaalt de grootte: grootte = $50 / (afstand tot de stop + fees). De
+margin volgt daaruit: positie / 5x. Een krappe stop geeft dus een grote positie en
+meer margin, een wijde stop een kleine. Bijvoorbeeld BTC met een stop 0,65 % onder
+de entry: 0,149 BTC, ongeveer $6.800 positie en $1.360 margin, en $50 verlies op de stop.
+
+Take-profits: 35 % dicht op 1.5R, 25 % op 2.5R, de laatste 40 % op 3.5R. Na TP1
+schuift de stop naar je entry, na TP2 naar TP1. Na TP3 staat alles dicht.
 
 ## De commando's zelf
 
