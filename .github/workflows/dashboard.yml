@@ -1,0 +1,47 @@
+# Builds the dashboard (scanner + Time Machine for every coin) and publishes it
+# on GitHub Pages every 15 minutes. Needs: Settings > Pages > Source: GitHub Actions,
+# and main as the default branch (scheduled runs only start from the default branch).
+name: Dashboard
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"     # GitHub can start scheduled runs a few minutes late
+  workflow_dispatch:            # Actions tab > Dashboard > Run workflow
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tests (offline)
+        run: python3 -m unittest discover -s tests
+      - name: Build the dashboard from live data
+        run: python3 cdt.py dashboard --out _site --refresh 300
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

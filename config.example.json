@@ -27,5 +27,6 @@
   "stale_pct": 0.5,
   "paper": true,
   "seed": 19,
-  "replays": 10000
+  "replays": 10000,
+  "default_target": "1R"
 }

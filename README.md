@@ -36,8 +36,43 @@ meteen beschikbaar:
 | `/crypto-broker` | het ticket in gewone taal, alleen na jouw expliciete "yes"; paper fills en P&L |
 | `/crypto-alerts` | alerts op stop, target, flat-by of een eigen prijs; elke alert gaat één keer af |
 
+| `/crypto-dashboard` | overzicht + een pagina per coin met grafiek, scanner, plan en time machine, die zichzelf ververst |
+
 Je kunt het ook gewoon vragen: *"scan crypto"*, *"wat doet HYPE vandaag"*,
 *"is SOL uitgebroken?"*, *"plan een trade op BTC"*.
+
+## Dashboard
+
+Een overzichtspagina en een pagina per coin. Elke coinpagina heeft:
+- een grafiek met 5-minuten-candles, met de opening range, entry, stop en target erin;
+- de marktcijfers: funding, open interest, RSI, ATR en de 7-daagse range;
+- de setup van deze sessie en het plan;
+- de time machine;
+- wat dezelfde regel op elke vorige dag deed;
+- het nieuws.
+
+Als een setup is afgegaan, volgt het dashboard wat er daarna gebeurde: target
+geraakt, stop geraakt, nog open (en of instappen nog kan), of entry-venster
+dicht. Staat de opening range maar is er nog geen uitbraak, dan rekent het
+alvast door wat er gebeurt *als het nu uitbreekt*.
+
+**Lokaal**, ververst elke 5 minuten:
+
+```bash
+python3 cdt.py dashboard --serve --open      # http://127.0.0.1:8765
+```
+
+**Live op GitHub Pages**, ververst elke 15 minuten via
+`.github/workflows/dashboard.yml`. Dit stel je eenmalig in:
+
+1. *Settings → General → Default branch*: zet die op `main`. Geplande runs
+   starten alleen vanaf de standaardbranch.
+2. *Settings → Pages → Build and deployment → Source*: kies **GitHub Actions**.
+3. *Actions → Dashboard → Run workflow*. Daarna staat het dashboard op
+   `https://alicetin1905-ux.github.io/DayTraderSkills/`.
+
+Op de pagina's staat alleen publieke marktdata: geen account, orders of
+posities. Je repo is openbaar, dus de pagina's zijn dat ook.
 
 ## Je instellingen: `trader/config.json`
 
@@ -57,6 +92,7 @@ Al aangemaakt voor BTC, ETH, SOL en HYPE. Pas aan wat je wilt:
 | `leverage` / `max_leverage` | 1 / 1 | 1 = geen leverage. Verhoog alleen als je weet wat liquidatie is |
 | `allow_short` | false | perps kunnen shorten; zet op true om ook short-setups te zien |
 | `fee_bps` | 4.5 | taker fee per kant (Hyperliquid basistarief 0,045 %) |
+| `default_target` | `"1R"` | target voor plannen en het dashboard, bv. `"1.5R"` of `"2R"` |
 | `paper` | true | false = live: je krijgt stappen voor de Hyperliquid-app, je plaatst zelf |
 
 ## De commando's zelf

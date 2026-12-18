@@ -372,5 +372,51 @@ class Flow(unittest.TestCase):
         self.assertIn("no entry", txt)
 
 
+class Dashboard(unittest.TestCase):
+    def test_pages_from_the_snapshot(self):
+        out = tempfile.mkdtemp()
+        try:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cdt.main(["--offline", FIX, "--now", "2026-12-18 13:00", "dashboard", "--out", out,
+                               "--replays", "2000"])
+            self.assertEqual(rc, 0, buf.getvalue())
+            self.assertEqual(sorted(os.listdir(out)),
+                             ["BTC.html", "ETH.html", "HYPE.html", "SOL.html", "data.json", "index.html"])
+            with open(os.path.join(out, "BTC.html"), encoding="utf-8") as fh:
+                page = fh.read()
+            self.assertIn("ORB long: stop geraakt 02:10 UTC (03:10 NL)", page)
+            self.assertIn("44,802.0 – 45,340.0", page)
+            self.assertIn("<svg", page)
+            with open(os.path.join(out, "data.json")) as fh:
+                d = json.load(fh)
+            btc = d["coins"][0]
+            self.assertEqual((btc["coin"], btc["mode"], btc["trade"]["state"]), ("BTC", "triggered", "stop"))
+            self.assertEqual(btc["plan"]["stop"], 45071.0)
+            with open(os.path.join(out, "index.html"), encoding="utf-8") as fh:
+                index = fh.read()
+            for word in ("$5,000", "ledger", "account"):
+                self.assertNotIn(word, index)          # public pages: market data only
+        finally:
+            shutil.rmtree(out)
+
+    def test_pending_breakout_is_planned_at_the_range_edge(self):
+        from cryptotrader import dashboard
+        b = bars_from("2026-12-18 00:00", [100, 101, 100.5, 100.8, 100.9],
+                      highs=[100.2, 101.1, 100.9, 101.0, 101.0])
+        r = dashboard.coin_report("BTC", b, T("2026-12-18 00:26"), cfg())
+        self.assertEqual(r["mode"], "pending")
+        self.assertEqual(r["plan"]["entry"], 101.1)
+        self.assertIn("Time Machine needs", r["tm_error"])
+
+    def test_news_links_are_escaped(self):
+        from cryptotrader import dashboard
+        items = [{"title": "<script>x</script>", "link": "javascript:alert(1)", "time": T("2026-12-18 10:00"),
+                  "source": "s", "coins": ["BTC"], "tags": []}]
+        h = dashboard.news_block(items, "BTC")
+        self.assertNotIn("<script>", h)
+        self.assertNotIn("javascript:", h)
+
+
 if __name__ == "__main__":
     unittest.main()

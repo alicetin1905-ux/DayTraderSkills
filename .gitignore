@@ -3,3 +3,5 @@ trader/*
 !trader/config.json
 __pycache__/
 *.pyc
+dashboard/
+_site/

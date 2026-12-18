@@ -117,7 +117,7 @@ def build(entry_doc, cfg, stop=None, target=None, meta=None, atr_value=None, now
     side = entry_doc.get("side") or "long"
     setup = entry_doc.get("setup", "orb")
     stop = stop or ("or-mid" if setup == "orb" and entry_doc.get("or_high") is not None else "atr")
-    target = target or "1R"
+    target = target or cfg.get("default_target") or "1R"
     srule, trule = parse_rule(stop, "stop"), parse_rule(target, "target")
     plan = compute(entry_doc["coin"], side, entry_doc["entry"], srule, trule, cfg["fee_bps"], meta,
                    entry_doc.get("or_high"), entry_doc.get("or_low"), atr_value, cfg["min_reward_risk"])

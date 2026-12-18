@@ -51,6 +51,7 @@ DEFAULT_CONFIG = {
     "paper": True,
     "seed": 19,
     "replays": 10000,
+    "default_target": "1R",           # target rule when none is given (plans and the dashboard)
 }
 
 

@@ -31,7 +31,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from cryptotrader import (alerts, broker, data, exitplan, ledger, news, risk,  # noqa: E402
+from cryptotrader import (alerts, broker, dashboard, data, exitplan, ledger, news, risk,  # noqa: E402
                           scanner, setups, sizing, timemachine)
 from cryptotrader.core import (INTERVALS, TraderError, from_ts, iso, load_config,  # noqa: E402
                                parse_time, path_in, read_json, session_label, session_of,
@@ -412,6 +412,59 @@ def cmd_alerts(a, cfg):
                 now = utc_now()
 
 
+# -------------------------------------------------------------- dashboard
+
+def build_dashboard(a, cfg, cache):
+    """One rebuild: bars and meta every time, news at most every --news-every minutes."""
+    now = get_now(a)
+    meta = meta_for(a, cfg["coins"])
+    if not a.no_news and (cache.get("news_at") is None or a.now or
+                          (now - cache["news_at"]).total_seconds() >= a.news_every * 60):
+        cache["news"], cache["news_errors"] = news.collect(cfg["coins"], now, 12, a.offline)
+        cache["news_at"] = now
+
+    def bars_for(coin):
+        return bars(a, cfg, coin, now, days=HISTORY_DAYS.get(source_of(a, cfg), 18), interval="5m")
+    doc = dashboard.build(cfg, now, bars_for, meta, cache.get("news"), cache.get("news_errors"), a.replays)
+    files = dashboard.write(doc, a.out, a.refresh)
+    return now, files, doc
+
+
+def cmd_dashboard(a, cfg):
+    cache = {}
+    now, files, doc = build_dashboard(a, cfg, cache)
+    print("Dashboard %s: %s (%d pages)" % (stamp(now), os.path.abspath(os.path.join(a.out, "index.html")),
+                                           len([f for f in files if f.endswith(".html")])))
+    for r in doc["coins"]:
+        tm = r.get("tm")
+        print("  %-4s %s%s" % (r["coin"], r.get("error") or setups.fmt(r["price"]),
+                               "  TM: %s" % tm["verdict"] if tm else ""))
+    if not a.serve:
+        return
+    import functools
+    import http.server
+    import threading
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=os.path.abspath(a.out))
+    handler.log_message = lambda *args: None
+    httpd = http.server.ThreadingHTTPServer((a.host, a.port), handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    url = "http://%s:%d/" % ("127.0.0.1" if a.host in ("0.0.0.0", "") else a.host, a.port)
+    print("Open %s  (rebuilt every %g minutes, Ctrl+C to stop)" % (url, a.every), flush=True)
+    if a.open:
+        import webbrowser
+        webbrowser.open(url)
+    try:
+        while True:
+            time.sleep(a.every * 60)
+            try:
+                now, _, _ = build_dashboard(a, cfg, cache)
+                print("  rebuilt %s" % stamp(now), flush=True)
+            except TraderError as e:
+                print("  rebuild failed: %s (the last pages stay up)" % e, flush=True)
+    finally:
+        httpd.shutdown()
+
+
 # --------------------------------------------------------------- snapshot
 
 def cmd_snapshot(a, cfg):
@@ -523,6 +576,18 @@ def main(argv=None):
     s.add_argument("--max-checks", type=int, default=2880)
     s.add_argument("--all", action="store_true")
 
+    s = sub.add_parser("dashboard", help="HTML dashboard: overview + a page per coin")
+    s.add_argument("--out", default="dashboard", help="output folder (default ./dashboard)")
+    s.add_argument("--serve", action="store_true", help="serve it locally and rebuild on a timer")
+    s.add_argument("--every", type=float, default=5, help="minutes between rebuilds with --serve")
+    s.add_argument("--news-every", type=float, default=15, help="minutes between news refreshes")
+    s.add_argument("--no-news", action="store_true")
+    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--open", action="store_true", help="open it in your browser")
+    s.add_argument("--refresh", type=int, default=60, help="seconds before the browser reloads the page (0 = never)")
+    s.add_argument("--replays", type=int, help="Time Machine replays per coin (default from config)")
+
     s = sub.add_parser("snapshot", help="save data for offline replay")
     s.add_argument("--dir", required=True)
 
@@ -537,7 +602,7 @@ def main(argv=None):
             raise TraderError("ledger %s needs a trade id and --price" % a.action)
         {"setup": cmd_setup, "scan": cmd_scan, "news": cmd_news, "entry": cmd_entry, "exit": cmd_exit,
          "tm": cmd_tm, "size": cmd_size, "risk": cmd_risk, "ticket": cmd_ticket, "ledger": cmd_ledger,
-         "alerts": cmd_alerts, "snapshot": cmd_snapshot}[a.cmd](a, cfg)
+         "alerts": cmd_alerts, "snapshot": cmd_snapshot, "dashboard": cmd_dashboard}[a.cmd](a, cfg)
     except TraderError as e:
         print("cdt.py: %s" % e, file=sys.stderr)
         return 2
