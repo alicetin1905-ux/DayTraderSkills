@@ -536,7 +536,7 @@ class Dashboard(unittest.TestCase):
             self.assertIn('<script src="lightweight-charts.js"></script>', page)
             data = page.split("var D=", 1)[1].split(", LC=", 1)[0]
             chart = json.loads(data.replace("<\\/", "</"))
-            self.assertEqual([l["title"] for l in chart["lines"]], ["OR hoog", "OR laag", "entry", "stop", "target"])
+            self.assertEqual([l["title"] for l in chart["lines"]], ["OR hoog", "OR laag", "entry", "SL", "TP"])
             self.assertIn("stop", [m["text"] for m in chart["markers"]])
             first = chart["bars"][0][0]
             self.assertEqual(first % 3600, 0)              # shifted to UTC+1, still on the 5-minute grid
@@ -560,7 +560,7 @@ class Dashboard(unittest.TestCase):
         r = dashboard.coin_report("BTC", bars, T("2026-12-18 13:00"), c, replays=2000)
         self.assertEqual(r["trade"]["state"], "stop")            # stopped before TP1
         lines = [l["title"] for l in dashboard.chart_data(r)["lines"]]
-        self.assertEqual(lines, ["OR hoog", "OR laag", "entry", "stop", "TP1", "TP2", "TP3"])
+        self.assertEqual(lines, ["OR hoog", "OR laag", "entry", "SL", "TP1", "TP2", "TP3"])
         page = dashboard.coin_page(r, {"context": {}, "news": [], "news_errors": []})
         self.assertIn("TP3", page)
         self.assertIn("na TP1 naar 45,365.0 (entry), na TP2 naar 45,806.0 (TP1)", page)

@@ -23,6 +23,7 @@ from .ladder import Walk, plan_levels
 from .core import (DAY, TraderError, from_ts, iso, parse_time, session_of, ts)
 
 STEP = 300
+ENTRY_C, STOP_C, TP_C = "#ffa000", "#ff1744", "#00e676"     # chart: entry, stop-loss, take-profits
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 
@@ -207,7 +208,8 @@ ul.news{list-style:none;padding:0;margin:0}ul.news li{padding:8px 0;border-botto
 .chartbar h3{margin:0 auto 0 0}.chartbar button{background:var(--bg2);color:var(--ink);border:1px solid var(--line);
 border-radius:7px;padding:4px 10px;font:inherit;font-size:12px;cursor:pointer}
 .chartbar button:hover{border-color:var(--accent);color:var(--accent2)}.chartbar button.on{background:var(--accent);color:#1a0f02;border-color:var(--accent)}
-.tvwrap{position:relative}.tvchart{height:460px;width:100%}
+.tvwrap{position:relative;background:#000;border-radius:8px;overflow:hidden}.tvchart{height:460px;width:100%}
+#chart{background:#000;border-color:#262626}
 .legend{position:absolute;left:8px;top:6px;z-index:3;font-size:12px;color:var(--mute);pointer-events:none;font-variant-numeric:tabular-nums}
 .legend b{color:var(--ink);font-weight:600}.keys{display:flex;flex-wrap:wrap;gap:12px;margin-top:8px;font-size:12px;color:var(--mute)}
 .keys span:before{content:"";display:inline-block;width:14px;height:0;border-top:2px dashed var(--c);margin-right:6px;vertical-align:middle}
@@ -314,19 +316,20 @@ def chart_data(r, days=4):
     orb, p = r["orb"], r["plan"]
     lines = []
     if orb.get("or_high") is not None:
-        lines += [{"title": "OR hoog", "price": orb["or_high"], "color": "#8f8373", "style": 2},
-                  {"title": "OR laag", "price": orb["or_low"], "color": "#8f8373", "style": 2}]
+        lines += [{"title": "OR hoog", "price": orb["or_high"], "color": "#8a8a8a", "style": 2, "text": "#ffffff"},
+                  {"title": "OR laag", "price": orb["or_low"], "color": "#8a8a8a", "style": 2, "text": "#ffffff"}]
     if p:
-        lines += [{"title": "entry", "price": p["entry"], "color": "#ff8a1f", "style": 0},
-                  {"title": "stop", "price": p["stop"], "color": "#f0524f", "style": 1}]
+        lines += [{"title": "entry", "price": p["entry"], "color": ENTRY_C, "style": 0, "width": 2},
+                  {"title": "SL", "price": p["stop"], "color": STOP_C, "style": 0, "width": 2, "text": "#ffffff"}]
         if p.get("take_profits"):
-            lines += [{"title": "TP%d" % k, "price": tp["price"], "color": "#26c281", "style": 1}
+            lines += [{"title": "TP%d" % k, "price": tp["price"], "color": TP_C, "style": 0, "width": 2}
                       for k, tp in enumerate(p["take_profits"], 1)]
             tr = r.get("trade") or {}
             if tr.get("hit") and tr.get("state") == "open" and tr.get("stop") != p["stop"]:
-                lines.append({"title": "stop nu", "price": tr["stop"], "color": "#f0524f", "style": 0})
+                lines.append({"title": "SL nu", "price": tr["stop"], "color": STOP_C, "style": 2, "width": 2,
+                              "text": "#ffffff"})
         else:
-            lines.append({"title": "target", "price": p["target"], "color": "#26c281", "style": 1})
+            lines.append({"title": "TP", "price": p["target"], "color": TP_C, "style": 0, "width": 2})
     marks = []
     if bars and ts(r["session_open"]) >= bars[0]["t"]:
         marks.append({"time": lt_ts(ts(r["session_open"])), "position": "aboveBar", "color": "#a1937f",
@@ -335,7 +338,7 @@ def chart_data(r, days=4):
         pick = orb if orb["status"] == "triggered" else r["bounce"]
         long_ = p["side"] == "long"
         marks.append({"time": lt_ts(pick["trigger_bar"]["t"]), "position": "belowBar" if long_ else "aboveBar",
-                      "color": "#ff8a1f", "shape": "arrowUp" if long_ else "arrowDown",
+                      "color": ENTRY_C, "shape": "arrowUp" if long_ else "arrowDown",
                       "text": "%s %s" % (p["setup"], p["side"])})
         tr = r.get("trade") or {}
         for f in tr.get("fills", []):
@@ -344,7 +347,7 @@ def chart_data(r, days=4):
             good = f["kind"] != "stop" or tr.get("hit")
             text = f["kind"] if f["kind"] == "stop" else f["kind"].upper() if p.get("take_profits") else "target"
             marks.append({"time": lt_ts(ts(f["at"]) - STEP), "position": "aboveBar" if long_ == bool(good) else "belowBar",
-                          "color": "#26c281" if good else "#f0524f", "shape": "circle", "text": text})
+                          "color": TP_C if good else STOP_C, "shape": "circle", "text": text})
     marks.sort(key=lambda m: m["time"])
     return {
         "coin": r["coin"],
@@ -358,10 +361,10 @@ CHART_JS = r"""<script>(function(){
 var D=%s, LC=window.LightweightCharts, el=document.getElementById("tvchart");
 if(!LC||!el||!D.bars.length){if(el)el.innerHTML='<p class="mute">Grafiek niet beschikbaar.</p>';return}
 var chart=LC.createChart(el,{autoSize:true,
- layout:{background:{type:"solid",color:"transparent"},textColor:"#a1937f",fontSize:12},
- grid:{vertLines:{color:"rgba(255,138,31,0.06)"},horzLines:{color:"rgba(255,138,31,0.06)"}},
- rightPriceScale:{borderColor:"#2f2720"},timeScale:{borderColor:"#2f2720",timeVisible:true,secondsVisible:false,rightOffset:6},
- crosshair:{mode:0,vertLine:{color:"#ff8a1f",labelBackgroundColor:"#ff8a1f"},horzLine:{color:"#ff8a1f",labelBackgroundColor:"#ff8a1f"}},
+ layout:{background:{type:"solid",color:"#000000"},textColor:"#b3b3b3",fontSize:12},
+ grid:{vertLines:{color:"rgba(255,255,255,0.05)"},horzLines:{color:"rgba(255,255,255,0.05)"}},
+ rightPriceScale:{borderColor:"#262626"},timeScale:{borderColor:"#262626",timeVisible:true,secondsVisible:false,rightOffset:6},
+ crosshair:{mode:0,vertLine:{color:"#6e6e6e",labelBackgroundColor:"#333333"},horzLine:{color:"#6e6e6e",labelBackgroundColor:"#333333"}},
  localization:{locale:"nl-NL"}});
 var candles=chart.addSeries(LC.CandlestickSeries,{upColor:"#26c281",downColor:"#f0524f",borderVisible:false,
  wickUpColor:"#26c281",wickDownColor:"#f0524f"});
@@ -369,8 +372,8 @@ var vol=chart.addSeries(LC.HistogramSeries,{priceFormat:{type:"volume"},priceSca
 chart.priceScale("vol").applyOptions({scaleMargins:{top:0.82,bottom:0}});
 candles.setData(D.bars.map(function(b){return{time:b[0],open:b[1],high:b[2],low:b[3],close:b[4]}}));
 vol.setData(D.bars.map(function(b){return{time:b[0],value:b[5],color:b[4]>=b[1]?"rgba(38,194,129,0.35)":"rgba(240,82,79,0.35)"}}));
-D.lines.forEach(function(l){candles.createPriceLine({price:l.price,color:l.color,lineWidth:l.title==="entry"?2:1,
- lineStyle:l.style,axisLabelVisible:true,title:l.title})});
+D.lines.forEach(function(l){candles.createPriceLine({price:l.price,color:l.color,lineWidth:l.width||1,
+ lineStyle:l.style,axisLabelVisible:true,axisLabelColor:l.color,axisLabelTextColor:l.text||"#000000",title:l.title})});
 if(LC.createSeriesMarkers)LC.createSeriesMarkers(candles,D.markers);
 var last=D.bars[D.bars.length-1], first=D.bars[0][0], lg=document.getElementById("tvlegend");
 function f(x){return x>=1000?x.toLocaleString("en-US",{minimumFractionDigits:1,maximumFractionDigits:1}):
@@ -403,8 +406,8 @@ def chart_card(r):
     if r["orb"].get("or_high") is not None:
         keys.append('<span style="--c:#8f8373">opening range</span>')
     if r["plan"]:
-        keys += ['<span style="--c:#ff8a1f">entry</span>', '<span style="--c:#f0524f">stop</span>',
-                 '<span style="--c:#26c281">%s</span>' % ("TP1 / TP2 / TP3" if len(r["plan"].get("take_profits") or []) == 3
+        keys += ['<span style="--c:%s">entry</span>' % ENTRY_C, '<span style="--c:%s">SL</span>' % STOP_C,
+                 ('<span style="--c:' + TP_C + '">%s</span>') % ("TP1 / TP2 / TP3" if len(r["plan"].get("take_profits") or []) == 3
                                                           else "take-profits" if r["plan"].get("take_profits") else "target")]
     buttons = "".join('<button type="button" data-view="%s">%s</button>' % (v, l) for v, l in (
         ("sessie", "Sessie"), ("6u", "6u"), ("24u", "24u"), ("3d", "3d"), ("alles", "Alles")))
