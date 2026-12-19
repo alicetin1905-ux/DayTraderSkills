@@ -31,7 +31,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from cryptotrader import (accounts, alerts, broker, dashboard, data, exitplan, ledger, news, risk,  # noqa: E402
+from cryptotrader import (accounts, alerts, autopaper, broker, dashboard, data, exitplan, ledger, news, risk,  # noqa: E402
                           scanner, setups, sizing, timemachine)
 from cryptotrader.core import (INTERVALS, TraderError, from_ts, iso, load_config,  # noqa: E402
                                parse_time, path_in, read_json, session_label, session_of,
@@ -461,11 +461,62 @@ def build_dashboard(a, cfg, cache):
         cache["news"], cache["news_errors"] = news.collect(cfg["coins"], now, 12, a.offline)
         cache["news_at"] = now
 
+    got = {}
+
     def bars_for(coin):
-        return bars(a, cfg, coin, now, days=HISTORY_DAYS.get(source_of(a, cfg), 18), interval="5m")
+        got[coin] = bars(a, cfg, coin, now, days=HISTORY_DAYS.get(source_of(a, cfg), 18), interval="5m")
+        return got[coin]
     doc = dashboard.build(cfg, now, bars_for, meta, cache.get("news"), cache.get("news_errors"), a.replays)
+    if cfg.get("auto_paper") and not a.public:      # private: your paper journal on your own pages
+        pdoc, events = paper_update(cfg, now, {c: got.get(c) or [] for c in cfg["coins"]}, meta)
+        doc["paper"] = pdoc
+        for line in paper_lines(events):
+            print("  " + line, flush=True)
     files = dashboard.write(doc, a.out, a.refresh)
     return now, files, doc
+
+
+def paper_update(cfg, now, bars_by_coin, meta):
+    pdoc = autopaper.load() or autopaper.start(now)
+    events = autopaper.run(pdoc, cfg, now, bars_by_coin, meta)
+    autopaper.save(pdoc)
+    return pdoc, events
+
+
+def paper_lines(events):
+    out = []
+    for kind, x in events:
+        if kind == "trade":
+            out.append("PAPER %s %s %s %s at %s (%s), stop %s" % (x["id"], x["side"].upper(), x["size"], x["coin"],
+                                                                x["fill"], x["setup"], x["stop"]))
+        elif kind == "skipped":
+            out.append("PAPER skipped %s %s at %s: %s" % (x["coin"], x["setup"], x["entry"], "; ".join(x["reasons"])))
+        elif x["status"] == "closed" and kind not in ("filled",):
+            out.append("PAPER %s %s %s at %s: %s, P&L %s" % (x["id"], x["coin"], kind.upper(), x.get("exit"),
+                                                             x["exit_reason"], usd(x["pnl"])))
+        else:
+            out.append("PAPER %s %s %s hit, stop now %s" % (x["id"], x["coin"], kind.upper(), x["stop"]))
+    return out
+
+
+def cmd_paper(a, cfg):
+    now = get_now(a)
+    if a.action == "reset":
+        if not a.yes:
+            raise TraderError("this deletes trader/autopaper.json: run it again with --yes")
+        autopaper.save(autopaper.start(now))
+        print("Started a new paper journal at %s UTC: %s per coin." % (
+            stamp(now), ", ".join("%s %.0f" % (c, cfg["balances"].get(c, 0)) for c in cfg["coins"])))
+        return
+    if not cfg.get("auto_paper") and not autopaper.load():
+        raise TraderError('automatic paper trading is off: set "auto_paper": true in trader/config.json')
+    got = {c: bars(a, cfg, c, now, days=HISTORY_DAYS.get(source_of(a, cfg), 18), interval="5m") for c in cfg["coins"]}
+    pdoc, events = paper_update(cfg, now, got, meta_for(a, cfg["coins"]))
+    for line in paper_lines(events):
+        print(line)
+    coins = sorted({t["coin"] for t in pdoc["trades"] if t["status"] == "open"})
+    out(a, {"summary": autopaper.summary(pdoc, cfg), **pdoc},
+        autopaper.describe(pdoc, cfg, prices_at(a, cfg, coins, now) if coins else None))
 
 
 def cmd_dashboard(a, cfg):
@@ -604,6 +655,10 @@ def main(argv=None):
 
     sub.add_parser("balance", help="per-coin balance, risk and margin budgets")
 
+    s = sub.add_parser("paper", help="automatic paper trading: the journal, per coin")
+    s.add_argument("action", nargs="?", default="show", choices=["show", "reset"])
+    s.add_argument("--yes", action="store_true", help="with reset: really start over")
+
     s = sub.add_parser("alerts", help="price and time alerts")
     s.add_argument("action", choices=("add", "list", "check", "watch", "clear"))
     s.add_argument("--from-plan", action="store_true")
@@ -627,6 +682,8 @@ def main(argv=None):
     s.add_argument("--open", action="store_true", help="open it in your browser")
     s.add_argument("--refresh", type=int, default=60, help="seconds before the browser reloads the page (0 = never)")
     s.add_argument("--replays", type=int, help="Time Machine replays per coin (default from config)")
+    s.add_argument("--public", action="store_true",
+                   help="for publishing (GitHub Pages): market data only, no paper journal")
 
     s = sub.add_parser("snapshot", help="save data for offline replay")
     s.add_argument("--dir", required=True)
@@ -642,7 +699,7 @@ def main(argv=None):
             raise TraderError("ledger %s needs a trade id and --price" % a.action)
         {"setup": cmd_setup, "scan": cmd_scan, "news": cmd_news, "entry": cmd_entry, "exit": cmd_exit,
          "tm": cmd_tm, "size": cmd_size, "risk": cmd_risk, "ticket": cmd_ticket, "ledger": cmd_ledger,
-         "alerts": cmd_alerts, "balance": cmd_balance, "snapshot": cmd_snapshot, "dashboard": cmd_dashboard}[a.cmd](a, cfg)
+         "alerts": cmd_alerts, "balance": cmd_balance, "paper": cmd_paper, "snapshot": cmd_snapshot, "dashboard": cmd_dashboard}[a.cmd](a, cfg)
     except TraderError as e:
         print("cdt.py: %s" % e, file=sys.stderr)
         return 2

@@ -31,6 +31,7 @@
   "max_funding_apr_against": 50.0,
   "stale_pct": 0.5,
   "paper": true,
+  "auto_paper": true,
   "seed": 19,
   "replays": 10000,
   "entry_mode": "breakout",

@@ -30,7 +30,17 @@ plans the breakout as if it fired now ("if it breaks now").
 
 The pages hold only public market data: no account, no orders, no ledger.
 That is why they can go on GitHub Pages: `.github/workflows/dashboard.yml`
-rebuilds them every 15 minutes from the default branch (main).
+rebuilds them every 15 minutes from the default branch (main), with
+`--public`.
+
+With `"auto_paper": true` in the config, every local build (not `--public`)
+also paper-trades each new signal itself with fake money and shows the
+results in a "Paper trading" section: balance, P&L, trades and the
+trades it skipped. The journal is `trader/autopaper.json` (private, never on
+Pages). It only takes signals after it was switched on, and catches up from
+the bars when the computer was off. `python3 cdt.py paper` shows it,
+`python3 cdt.py paper reset --yes` starts over. It never touches tickets,
+the ledger or real orders.
 
 ## Steps
 

@@ -97,6 +97,7 @@ Al aangemaakt voor BTC, ETH, SOL en HYPE. Pas aan wat je wilt:
 | `take_profits` | `[[1.5,35],[2.5,25],[3.5,40]]` | gedeeltelijke take-profits: [R, % van de positie]. Leeg (`[]`) = één target |
 | `trail_stop` | true | na TP1 gaat de stop naar de entry (break-even), na TP2 naar TP1 |
 | `default_target` | `"1R"` | target als `take_profits` leeg is, bv. `"1.5R"` of `"2R"` |
+| `auto_paper` | true | de bot neemt zelf elk signaal als paper trade (nep-geld) in `trader/autopaper.json`; bekijk met `python3 cdt.py paper` of op je lokale dashboard |
 | `paper` | true | false = live: je krijgt stappen voor de Hyperliquid-app, je plaatst zelf |
 
 Het saldo van een coin is het startsaldo plus de gerealiseerde winst en verlies van
@@ -111,6 +112,20 @@ de entry: 0,149 BTC, ongeveer $6.800 positie en $1.360 margin, en $50 verlies op
 
 Take-profits: 35 % dicht op 1.5R, 25 % op 2.5R, de laatste 40 % op 3.5R. Na TP1
 schuift de stop naar je entry, na TP2 naar TP1. Na TP3 staat alles dicht.
+
+
+### Automatisch paper traden
+
+Met `"auto_paper": true` neemt de bot zelf elk signaal (ORB, anders bounce)
+als paper trade met nep-geld, met dezelfde sizing, risicoregels, take-profits
+en trailing stop als een gewone trade. Dat gebeurt bij elke lokale
+dashboard-build (`python3 cdt.py dashboard --serve` bouwt elke 5 minuten) of
+met `python3 cdt.py paper`. Het journaal staat in `trader/autopaper.json`
+(privé, niet in git en niet op GitHub Pages: die build draait met
+`--public`). Alleen signalen na het aanzetten tellen; stond je computer uit,
+dan haalt de bot het in met de candles (tot ~17 dagen terug).
+`python3 cdt.py paper reset --yes` begint opnieuw. Het raakt nooit tickets,
+het ledger of echte orders.
 
 ## De commando's zelf
 

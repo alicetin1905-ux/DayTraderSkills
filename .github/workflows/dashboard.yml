@@ -31,7 +31,7 @@ jobs:
       - name: Tests (offline)
         run: python3 -m unittest discover -s tests
       - name: Build the dashboard from live data
-        run: python3 cdt.py dashboard --out _site --refresh 300
+        run: python3 cdt.py dashboard --out _site --refresh 300 --public   # market data only
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

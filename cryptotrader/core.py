@@ -51,6 +51,7 @@ DEFAULT_CONFIG = {
     "paper": True,
     "seed": 19,
     "replays": 10000,
+    "auto_paper": False,              # true: the bot paper-trades every signal itself (trader/autopaper.json)
     "entry_mode": "breakout",         # breakout: enter on the close that breaks out; retest: wait for a pullback
     "retest_bars": 12,                # retest: the pullback to the level must come within this many bars
     "take_profits": [],               # e.g. [[1.5, 35], [2.5, 25], [3.5, 40]]: [R, % of the position]; [] = one target

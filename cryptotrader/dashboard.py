@@ -491,7 +491,57 @@ def overview(doc, session_txt):
 <th>7d-range</th><th>Funding/jr</th><th>orb / bounce / breakout</th></tr>%s</table></div>
 <p class="small mute">7d-range: waar de prijs in zijn 7-daagse range zit (0 %% = laagste, 100 %% = hoogste).
 Funding positief = longs betalen shorts.</p></div>""" % "".join(rows)
-    return '<div class="grid">%s</div>%s%s' % ("".join(cards), table, news_block(doc["news"], None, doc["news_errors"]))
+    return '<div class="grid">%s</div>%s%s%s' % ("".join(cards), paper_block(doc), table,
+                                                 news_block(doc["news"], None, doc["news_errors"]))
+
+
+PAPER_WHY = {"stop": "SL", "trailing stop": "trailing SL", "target": "TP", "flat-by": "flat-by", "tp3": "alle TP's",
+             "manual": "handmatig"}
+
+
+def paper_block(doc, coin=None, limit=12):
+    """Your automatic paper trades (fake money). Only on local pages: a --public build has no doc["paper"]."""
+    pdoc = doc.get("paper")
+    if not pdoc:
+        return ""
+    from .autopaper import summary
+    rows = []
+    for s in summary(pdoc, doc["cfg"]):
+        if coin and s["coin"] != coin:
+            continue
+        rows.append("<tr><td>%s</td><td>%s</td><td class='%s'>%s</td><td>%d</td><td>%d / %d</td><td>%d</td><td>%s</td></tr>" % (
+            esc(s["coin"]), esc("{:,.2f}".format(s["balance"])), "up" if s["pnl"] >= 0 else "down",
+            esc("{:+,.2f}".format(s["pnl"])), s["trades"], s["wins"], s["losses"], s["open"],
+            "–" if s["avg_r"] is None else "%+.2fR" % s["avg_r"]))
+    trades = [t for t in pdoc["trades"] if not coin or t["coin"] == coin][-limit:]
+    tl = []
+    for t in reversed(trades):
+        hits = [f["kind"].upper() for f in t.get("fills", []) if f["kind"].startswith("tp")]
+        if t["status"] == "open":
+            res, cls = "open%s, SL %s" % (" na " + "+".join(hits) if hits else "", fp(t["stop"])), ""
+        else:
+            res = PAPER_WHY.get(t.get("exit_reason"), t.get("exit_reason") or "")
+            if hits and t.get("exit_reason") != "tp3":
+                res = "+".join(hits) + ", dan " + res
+            cls = "up" if t.get("pnl", 0) > 0 else "down"
+        tl.append("<tr><td>%s</td><td>%s</td><td>%s %s</td><td>%s</td><td>%s</td><td class='%s'>%s</td></tr>" % (
+            esc(local(parse_time(t["opened_at"])).strftime("%d-%m %H:%M")), esc(t["coin"]), esc(t["setup"]),
+            esc("long" if t["side"] == "buy" else "short"), esc(fp(t["fill"])), esc(res), cls,
+            esc("{:+,.2f}".format(t.get("pnl", 0.0)))))
+    skipped = [s for s in pdoc["skipped"] if not coin or s["coin"] == coin][-3:]
+    sk = "".join('<div class="small mute">overgeslagen %s %s %s: %s</div>' % (
+        esc(local(parse_time(s["at"])).strftime("%d-%m %H:%M")), esc(s["coin"]), esc(s["setup"]),
+        esc("; ".join(s["reasons"]))) for s in skipped)
+    return """<div class="card section"><h3>Paper trading%s · automatisch, nep-geld</h3>
+<p class="small mute">Sinds %s. Elke uitbraak wordt zelf genomen met je instellingen (risico, leverage, TP-ladder, trailing SL).
+Alleen op je eigen computer te zien.</p>
+<div class="scroll"><table><tr><th>Coin</th><th>Saldo</th><th>P&amp;L</th><th>Trades</th><th>Win / verlies</th><th>Open</th><th>Gem. R</th></tr>%s</table></div>
+%s%s</div>""" % (
+        "" if not coin else " " + esc(coin), esc(lt_day(parse_time(pdoc["started_at"]))),
+        "".join(rows),
+        ('<div class="scroll section"><table><tr><th>Datum</th><th>Coin</th><th>Setup</th><th>Entry</th>'
+         '<th>Afloop</th><th>P&amp;L</th></tr>%s</table></div>' % "".join(tl)) if tl else
+        '<p class="mute">Nog geen trades: de eerste komt bij de volgende uitbraak.</p>', sk)
 
 
 def news_block(items, coin, errors=(), limit=12):
@@ -622,7 +672,7 @@ def coin_page(r, doc):
         tm_html = '<div class="card"><h3>Time Machine</h3><p class="mute">%s</p></div>' % esc(r["tm_error"])
     else:
         tm_html = '<div class="card"><h3>Time Machine</h3><p class="mute">Geen setup om na te spelen in deze sessie.</p></div>'
-    return head + chart + '<div class="grid section">%s%s</div>' % (plan_html, tm_html) + news_block(
+    return head + chart + '<div class="grid section">%s%s</div>' % (plan_html, tm_html) + paper_block(doc, r["coin"]) + news_block(
         doc["news"], r["coin"], doc["news_errors"])
 
 

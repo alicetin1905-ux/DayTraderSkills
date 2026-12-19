@@ -613,6 +613,70 @@ class Flow(unittest.TestCase):
         self.assertIn("no entry", txt)
 
 
+class AutoPaper(unittest.TestCase):
+    """auto_paper: the bot takes every signal itself, in trader/autopaper.json."""
+
+    def setUp(self):
+        from cryptotrader import autopaper, data as cdata
+        self.ap = autopaper
+        self.c = cfg(leverage=10, max_leverage=10, risk_pct=5.0, margin_pct=25.0, daily_loss_pct=10.0,
+                     take_profits=[[1.5, 35], [2.5, 25], [3.5, 40]], auto_paper=True)
+        self.bars = {c: cdata.get_bars(c, "5m", T("2026-12-01"), T("2026-12-18 13:00"), "hyperliquid", FIX)
+                     for c in self.c["coins"]}
+
+    def test_every_session_from_the_switch_on(self):
+        doc = self.ap.start(T("2026-12-15 06:00"))           # after that day's signals: none of the 15th
+        self.ap.run(doc, self.c, T("2026-12-18 13:00"), self.bars)
+        days = sorted({t["opened_at"][:10] for t in doc["trades"]})
+        self.assertEqual(days, ["2026-12-16", "2026-12-17", "2026-12-18"])
+        self.assertEqual(len([t for t in doc["trades"] if t["coin"] == "BTC"]), 3)
+        btc = next(t for t in doc["trades"] if t["key"] == "BTC 2026-12-18T00:00:00Z")
+        self.assertEqual((btc["fill"], btc["stop"], btc["size"], btc["leverage"]), (45365.0, 45071.0, 0.11493, 10.0))   # 25 % of a grown balance
+        self.assertEqual((btc["status"], btc["exit_reason"]), ("closed", "stop"))
+        self.assertEqual(self.ap.run(doc, self.c, T("2026-12-18 13:00"), self.bars), [])     # nothing twice
+        s = {x["coin"]: x for x in self.ap.summary(doc, self.c)}
+        self.assertEqual(s["BTC"]["trades"], 3)
+        self.assertAlmostEqual(s["BTC"]["balance"], 2000 + sum(t["pnl"] for t in doc["trades"] if t["coin"] == "BTC"))
+
+    def test_catches_up_bar_by_bar(self):
+        doc = self.ap.start(T("2026-12-18 00:00"))
+        ev = self.ap.run(doc, self.c, T("2026-12-18 00:27"), self.bars)
+        self.assertIn("trade", [k for k, _ in ev])
+        btc = next(t for t in doc["trades"] if t["coin"] == "BTC")
+        self.assertEqual(btc["status"], "open")
+        ev = self.ap.run(doc, self.c, T("2026-12-18 03:00"), self.bars)
+        self.assertEqual(btc["status"], "closed")
+        self.assertIn(("stop", btc), ev)
+
+    def test_a_block_is_skipped(self):
+        doc = self.ap.start(T("2026-12-18 00:00"))
+        self.ap.run(doc, dict(self.c, min_reward_risk=3.0), T("2026-12-18 13:00"), self.bars)
+        self.assertEqual(doc["trades"], [])
+        self.assertIn("reward:risk", doc["skipped"][0]["reasons"][0])
+
+    def test_private_pages_only(self):
+        out = tempfile.mkdtemp()
+        d = tempfile.mkdtemp()
+        try:
+            os.environ["CDT_DIR"] = d
+            with open(os.path.join(d, "config.json"), "w") as fh:
+                json.dump({"auto_paper": True, "leverage": 10, "max_leverage": 10}, fh)
+            for flags, present in (([], True), (["--public"], False)):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = cdt.main(["--offline", FIX, "--now", "2026-12-18 13:00", "dashboard", "--out", out,
+                                   "--replays", "300", "--no-news"] + flags)
+                self.assertEqual(rc, 0, buf.getvalue())
+                with open(os.path.join(out, "index.html"), encoding="utf-8") as fh:
+                    self.assertEqual("Paper trading" in fh.read(), present)
+            rc = cdt.main(["--offline", FIX, "--now", "2026-12-18 13:00", "paper"])
+            self.assertEqual(rc, 0)
+        finally:
+            os.environ.pop("CDT_DIR", None)
+            shutil.rmtree(out)
+            shutil.rmtree(d)
+
+
 class Dashboard(unittest.TestCase):
     def test_pages_from_the_snapshot(self):
         out = tempfile.mkdtemp()
